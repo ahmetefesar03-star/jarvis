@@ -23,6 +23,7 @@
     "productName": "JARVIS",
     "files": [
       "main.js",
+      "updater.js",
       "server/**",
       "public/**",
       "build/jarvis.ico",
