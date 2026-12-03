@@ -234,3 +234,17 @@ export class SceneView {
     if (this.onChange) this.onChange(false);
   }
 }
+
+// Sağ sütundaki küçük harita: kullanıcının şehri işaretli Türkiye.
+export function drawHomeMap(svgEl, lat, lon, name) {
+  svgEl.replaceChildren();
+  const land = svg('path', { d: pathOf(TR_OUTLINE), class: 'land' });
+  const sea = svg('path', { d: pathOf(MARMARA), class: 'sea' });
+  svgEl.append(land, sea);
+  if (!(lat > 35 && lat < 43 && lon > 25 && lon < 46)) return; // Türkiye dışı
+  const [x, y] = project([lat, lon]);
+  svgEl.append(svg('circle', { cx: x, cy: y, r: 16, class: 'pulse' }), svg('circle', { cx: x, cy: y, r: 5, class: 'pin' }));
+  const t = svg('text', { x, y: y - 14, class: 'pin-label', 'text-anchor': 'middle' });
+  t.textContent = name;
+  svgEl.append(t);
+}

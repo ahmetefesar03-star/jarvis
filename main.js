@@ -37,6 +37,7 @@ if (!app.requestSingleInstanceLock()) {
       appsFile: path.join(userData, 'uygulamalar.json'),
       cacheDir: path.join(userData, 'ses-onbellek'),
       updater,
+      onQuit: () => app.quit(),
     });
     // Açılıştan biraz sonra ve 6 saatte bir yeni sürüm var mı bak.
     setTimeout(() => updater.check(), 8000);
@@ -52,8 +53,8 @@ if (!app.requestSingleInstanceLock()) {
 
     Menu.setApplicationMenu(null);
     win = new BrowserWindow({
-      width: 980,
-      height: 780,
+      width: 1320,
+      height: 840,
       minWidth: 420,
       minHeight: 560,
       title: 'JARVIS',

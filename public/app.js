@@ -2,10 +2,10 @@ import { Orb } from './orb.js';
 import { AudioEngine } from './audio.js';
 import { Recognizer, CloudRecognizer, Speaker, recognitionErrorMessage } from './speech.js';
 import { askClaude, sendConfirm, resetChat, ChatError } from './chat.js';
-import { SceneView } from './scene.js';
+import { SceneView, drawHomeMap } from './scene.js';
 
 const LABELS = {
-  uyku: 'Uyku',
+  uyku: 'Uykuda',
   dinliyor: 'Dinliyor…',
   dusunuyor: 'Düşünüyor…',
   konusuyor: 'Konuşuyor…',
@@ -42,7 +42,7 @@ const engine = new AudioEngine();
 const recognizer = (IS_APP || !(window.SpeechRecognition || window.webkitSpeechRecognition))
   ? new CloudRecognizer(engine)
   : new Recognizer();
-const NO_STT_MSG = 'Konuşarak kullanmak için sol üstteki ⚙️ Ayarlar\'dan ElevenLabs anahtarı girin. Şimdilik alttaki kutuya yazabilirsiniz.';
+const NO_STT_MSG = 'Konuşarak kullanmak için sağ alttaki ANAHTAR düğmesinden ElevenLabs anahtarı girin. Şimdilik alttaki kutuya yazabilirsiniz.';
 const speaker = new Speaker();
 let state = 'uyku';
 let session = 0;        // her iptalde artar; eski işlerin sonuçları yok sayılır
@@ -111,10 +111,26 @@ function answerConfirm(ok) {
 confirmYes.addEventListener('click', () => answerConfirm(true));
 confirmNo.addEventListener('click', () => answerConfirm(false));
 
-// ---------- Zamanlayıcılar ----------
+// ---------- Zamanlayıcılar (sol sütundaki halka) ----------
 const timers = new Set();
+const RING_LEN = 2 * Math.PI * 52;
+const timerArc = $('timer-arc');
+const timerMain = $('timer-main');
+const timerLabel = $('timer-label');
+timerArc.style.strokeDasharray = String(RING_LEN);
+timerArc.style.strokeDashoffset = String(RING_LEN);
+let stopwatch = null; // { start }
+
+function mmss(sec) {
+  const s = Math.max(0, Math.round(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${String(m).padStart(2, '0')}:${r}`;
+}
+
 function addTimer(seconds, label) {
-  const t = { label, end: Date.now() + seconds * 1000 };
+  const t = { label, total: seconds, end: Date.now() + seconds * 1000 };
   t.handle = setTimeout(() => {
     timers.delete(t);
     renderTimers();
@@ -125,16 +141,46 @@ function addTimer(seconds, label) {
   timers.add(t);
   renderTimers();
 }
+
 function renderTimers() {
   const now = Date.now();
-  timersEl.textContent = [...timers].map((t) => {
-    const s = Math.max(0, Math.round((t.end - now) / 1000));
-    const mm = String(Math.floor(s / 60)).padStart(2, '0');
-    const ss = String(s % 60).padStart(2, '0');
-    return `⏰ ${t.label} ${mm}:${ss}`;
-  }).join('   ');
+  const list = [...timers].sort((a, b) => a.end - b.end);
+  timersEl.replaceChildren(...list.slice(1).map((t) => {
+    const d = document.createElement('div');
+    d.textContent = `⏰ ${t.label} · ${mmss((t.end - now) / 1000)}`;
+    return d;
+  }));
+  if (list.length) {
+    const t = list[0];
+    const left = (t.end - now) / 1000;
+    timerMain.textContent = mmss(left);
+    timerLabel.textContent = t.label.slice(0, 14).toLocaleUpperCase('tr-TR');
+    timerArc.style.strokeDashoffset = String(RING_LEN * (1 - Math.max(0, left) / t.total));
+  } else if (stopwatch) {
+    const el = (now - stopwatch.start) / 1000;
+    timerMain.textContent = mmss(el);
+    timerLabel.textContent = 'KRONOMETRE';
+    timerArc.style.strokeDashoffset = String(RING_LEN * (1 - (el % 60) / 60));
+  } else {
+    timerMain.textContent = '--:--';
+    timerLabel.textContent = 'HAZIR';
+    timerArc.style.strokeDashoffset = String(RING_LEN);
+  }
 }
-setInterval(() => { if (timers.size) renderTimers(); }, 1000);
+setInterval(() => { if (timers.size || stopwatch) renderTimers(); }, 500);
+
+document.querySelectorAll('.presets button').forEach((b) => {
+  b.addEventListener('click', () => {
+    const m = Number(b.dataset.min);
+    addTimer(m * 60, `${m} dakika`);
+  });
+});
+$('stopwatch-btn').addEventListener('click', () => {
+  stopwatch = stopwatch ? null : { start: Date.now() };
+  $('stopwatch-btn').textContent = stopwatch ? '⏹ KRONOMETREYİ DURDUR' : '⏱ KRONOMETRE';
+  renderTimers();
+});
+
 function beep() {
   const ctx = engine.ctx;
   if (!ctx) return;
@@ -463,7 +509,7 @@ async function checkSetup() {
   }
   if (health) {
     if (!health.keysConfigured || !health.keysConfigured.claude) {
-      notes.push('Claude API anahtarı girilmemiş: sol üstteki ⚙️ Ayarlar\'dan ekleyin.');
+      notes.push('Claude API anahtarı girilmemiş: sağ alttaki ANAHTAR düğmesinden ekleyin.');
     }
     if (recognizer instanceof CloudRecognizer) {
       recognizer.enabled = Boolean(health.stt);
@@ -480,6 +526,7 @@ async function checkSetup() {
     notes.push('Bu tarayıcı konuşma tanımayı desteklemiyor; Chrome veya Edge kullanın.');
   }
   showNotice(notes.join(' '));
+  updateIndicators(health);
   // Sesler geç yüklenebilir; kısa bir süre bekleyip kontrol et.
   setTimeout(() => {
     if (speaker.supported && !speaker.hasTurkishVoice && !speaker.usingElevenLabs) {
@@ -738,38 +785,116 @@ if (IS_APP) {
   });
 }
 
-// ---------- HUD: saat, tarih, hava, kur (gerçek veriler) ----------
-const hudTime = $('hud-time');
-const hudDate = $('hud-date');
-const hudWeather = $('hud-weather');
-const hudFx = $('hud-fx');
+// ---------- HUD: üst şerit ve kenar sütunlar (hepsi gerçek veri) ----------
+const nf = (n, d = 1) => (n === null || n === undefined || Number.isNaN(Number(n)) ? '–' : Number(n).toLocaleString('tr-TR', { maximumFractionDigits: d }));
+const clockArc = $('clock-arc');
+const sysArc = $('sys-cpu-arc');
+const CLOCK_LEN = 2 * Math.PI * 52;
+const SYS_LEN = 2 * Math.PI * 50;
+clockArc.style.strokeDasharray = String(CLOCK_LEN);
+sysArc.style.strokeDasharray = String(SYS_LEN);
 
 function tickClock() {
   const now = new Date();
-  hudTime.textContent = now.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
-  hudDate.textContent = now.toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long' });
+  const hm = now.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  $('hud-time').textContent = hm;
+  $('top-time').textContent = hm;
+  $('hud-date').textContent = now.toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long' });
+  // Halka dakika içindeki saniyeyi gösterir
+  clockArc.style.strokeDashoffset = String(CLOCK_LEN * (1 - now.getSeconds() / 60));
 }
 
-function hudLine(target, iconName, text) {
-  target.replaceChildren();
-  if (!text) return;
-  const i = document.createElement('i');
-  i.setAttribute('data-lucide', iconName);
-  i.className = 'sc-icon';
-  target.append(i, document.createTextNode(text));
-  if (window.lucide) { try { window.lucide.createIcons({ icons: window.lucide.icons, root: target }); } catch { /* yok say */ } }
+async function refreshSystem() {
+  try {
+    const st = await (await fetch('/api/system')).json();
+    $('sys-cpu').textContent = String(st.cpu);
+    sysArc.style.strokeDashoffset = String(SYS_LEN * (1 - st.cpu / 100));
+    $('sys-ram').textContent = `%${st.ram}`;
+    $('sys-disk').textContent = st.disk === null ? '–' : `%${st.disk} dolu`;
+  } catch { /* yok say */ }
+}
+
+function setIndicator(id, on, value) {
+  const el = $(id);
+  el.classList.toggle('on', Boolean(on));
+  el.querySelector('b').textContent = value;
+}
+
+function updateIndicators(health) {
+  setIndicator('ind-mic', engine.running, engine.running ? 'AÇIK' : 'KAPALI');
+  setIndicator('ind-voice', speaker.usingElevenLabs, speaker.usingElevenLabs ? 'ELEVENLABS' : 'BİLGİSAYAR');
+  if (health) {
+    const m = String(health.model || '');
+    const name = m.includes('haiku') ? 'HAIKU' : m.includes('opus') ? 'OPUS' : m.includes('sonnet') ? 'SONNET' : '—';
+    setIndicator('ind-brain', health.keysConfigured && health.keysConfigured.claude, health.keysConfigured && health.keysConfigured.claude ? name : 'ANAHTAR YOK');
+  }
+}
+
+function drawSpark(svgEl, values) {
+  svgEl.replaceChildren();
+  if (!values || values.length < 2) return;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const pts = values.map((v, i) => `${(i * 200) / (values.length - 1)},${(36 - ((v - min) / span) * 30).toFixed(1)}`).join(' ');
+  const NS = 'http://www.w3.org/2000/svg';
+  const area = document.createElementNS(NS, 'polygon');
+  area.setAttribute('points', `0,40 ${pts} 200,40`);
+  const line = document.createElementNS(NS, 'polyline');
+  line.setAttribute('points', pts);
+  svgEl.append(area, line);
 }
 
 async function refreshHud() {
-  try {
-    const h = await (await fetch('/api/hud')).json();
-    const fmt = (n, d = 1) => Number(n).toLocaleString('tr-TR', { maximumFractionDigits: d });
-    hudLine(hudWeather, (h.hava && h.hava.ikon) || 'cloud', h.hava ? `${h.hava.sehir} ${fmt(h.hava.sicaklik)}° · ${h.hava.durum}` : '');
-    hudLine(hudFx, 'banknote', h.kur && h.kur.usd ? `USD ${fmt(h.kur.usd, 2)} · EUR ${fmt(h.kur.eur, 2)}` : '');
-  } catch { /* veri yoksa boş kalır */ }
+  let h;
+  try { h = await (await fetch('/api/hud')).json(); } catch { return; }
+  const w = h.hava;
+  if (w) {
+    $('w-temp').textContent = `${Math.round(w.sicaklik)}°`;
+    $('w-city').textContent = w.sehir;
+    $('w-desc').textContent = w.durum;
+    $('w-min').textContent = w.enDusuk === null ? '–' : `${Math.round(w.enDusuk)}°`;
+    $('w-max').textContent = w.enYuksek === null ? '–' : `${Math.round(w.enYuksek)}°`;
+    if (w.enDusuk !== null && w.enYuksek !== null && w.enYuksek > w.enDusuk) {
+      const k = Math.min(1, Math.max(0, (w.sicaklik - w.enDusuk) / (w.enYuksek - w.enDusuk)));
+      $('w-dot').style.left = `${(k * 100).toFixed(0)}%`;
+    }
+    const parts = [`Hissedilen ${nf(w.hissedilen, 0)}°`, `Nem %${nf(w.nem, 0)}`, `Rüzgâr ${nf(w.ruzgar, 0)} km/s`];
+    if (w.yagis !== null && w.yagis !== undefined) parts.push(`Yağış %${nf(w.yagis, 0)}`);
+    $('w-details').textContent = parts.join(' · ');
+    const icon = $('w-icon');
+    icon.setAttribute('data-lucide', w.ikon || 'cloud');
+    if (window.lucide) { try { window.lucide.createIcons({ icons: window.lucide.icons, root: icon.parentElement }); } catch { /* yok say */ } }
+    if (w.koordinat) {
+      drawHomeMap($('home-map'), w.koordinat.lat, w.koordinat.lon, w.sehir);
+      $('map-coord').textContent = `${w.koordinat.lat.toFixed(3)}° ${w.koordinat.lon.toFixed(3)}°`;
+      $('map-label').textContent = `${w.sehir} · Türkiye`;
+    }
+  }
+  const k = h.kur;
+  if (k) {
+    $('fx-usd').textContent = `${nf(k.usd, 4)} ₺`;
+    $('fx-eur').textContent = `${nf(k.eur, 4)} ₺`;
+    drawSpark($('fx-spark'), (k.gecmis || []).map((g) => g.usd).filter((v) => typeof v === 'number'));
+    $('fx-date').textContent = k.tarih ? `Merkez Bankası · ${k.tarih}` : '';
+  }
 }
+
+// Alt düğmeler
+$('key-btn').addEventListener('click', openSettings);
+$('mic-btn').addEventListener('click', () => { if (overlay.hidden) onTalkKey(); });
+$('quit-btn').addEventListener('click', async () => {
+  goSleep();
+  try { await fetch('/api/quit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch { /* kapanıyor */ }
+});
+if (!IS_APP) $('quit-btn').hidden = true;
 
 tickClock();
 setInterval(tickClock, 1000);
+refreshSystem();
+setInterval(refreshSystem, 4000);
 refreshHud();
 setInterval(refreshHud, 10 * 60_000);
+setInterval(async () => {
+  try { updateIndicators(await (await fetch('/api/health')).json()); } catch { /* yok say */ }
+}, 15_000);

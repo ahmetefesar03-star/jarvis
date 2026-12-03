@@ -5,6 +5,7 @@
 
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
 const { Readable } = require('stream');
 const express = require('express');
 const AnthropicModule = require('@anthropic-ai/sdk');
@@ -33,7 +34,7 @@ const XI_BASE = (process.env.JARVIS_TEST_ELEVENLABS_URL || 'https://api.elevenla
 class RefusalError extends Error {}
 class AbortedError extends Error {}
 
-function startServer({ store, appsFile, cacheDir, updater = null, port = 0 }) {
+function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null, port = 0 }) {
   if (appsFile) setAppsFile(appsFile);
   if (cacheDir) { try { fs.mkdirSync(cacheDir, { recursive: true }); } catch { cacheDir = null; } }
 
@@ -162,15 +163,66 @@ function startServer({ store, appsFile, cacheDir, updater = null, port = 0 }) {
     res.json({ ok: true });
   });
 
-  // HUD: ekrandaki saat yanında gösterilen gerçek hava ve kur bilgisi.
+  // HUD: kenar sütunlarda gösterilen gerçek hava ve kur bilgisi.
   app.get('/api/hud', async (req, res) => {
     const [w, m] = await Promise.allSettled([data.getWeather(cfg('homeCity')), data.getMarkets()]);
     const hava = w.status === 'fulfilled' && w.value && !w.value.hata ? w.value : null;
     const kur = m.status === 'fulfilled' && m.value && m.value.kurlar ? m.value : null;
+    const today = hava && hava.gunler && hava.gunler[0];
     res.json({
-      hava: hava ? { sehir: hava.sehir, sicaklik: hava.simdi.sicaklik, durum: hava.simdi.durum, ikon: hava.simdi.ikon } : null,
-      kur: kur ? { tarih: kur.tarih, usd: kur.kurlar.USD && kur.kurlar.USD.satis, eur: kur.kurlar.EUR && kur.kurlar.EUR.satis } : null,
+      hava: hava ? {
+        sehir: hava.sehir,
+        koordinat: hava.koordinat,
+        sicaklik: hava.simdi.sicaklik,
+        hissedilen: hava.simdi.hissedilen,
+        nem: hava.simdi.nem,
+        ruzgar: hava.simdi.ruzgar_kmh,
+        durum: hava.simdi.durum,
+        ikon: hava.simdi.ikon,
+        enDusuk: today ? today.en_dusuk : null,
+        enYuksek: today ? today.en_yuksek : null,
+        yagis: today ? today.yagis_olasiligi : null,
+      } : null,
+      kur: kur ? {
+        tarih: kur.tarih,
+        usd: kur.kurlar.USD && kur.kurlar.USD.satis,
+        eur: kur.kurlar.EUR && kur.kurlar.EUR.satis,
+        gecmis: (kur.gecmis || []).map((g) => ({ tarih: g.tarih, usd: g.USD })),
+      } : null,
     });
+  });
+
+  // Sistem göstergesi: işlemci, bellek ve disk doluluğu.
+  let lastCpu = os.cpus();
+  const diskRoot = process.platform === 'win32' ? `${process.env.SystemDrive || 'C:'}\\` : '/';
+  app.get('/api/system', (req, res) => {
+    const now = os.cpus();
+    let idle = 0;
+    let total = 0;
+    now.forEach((c, i) => {
+      const p = lastCpu[i] ? lastCpu[i].times : { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 };
+      const t = c.times;
+      const d = (t.user - p.user) + (t.nice - p.nice) + (t.sys - p.sys) + (t.idle - p.idle) + (t.irq - p.irq);
+      total += d;
+      idle += t.idle - p.idle;
+    });
+    lastCpu = now;
+    let disk = null;
+    try {
+      const st = fs.statfsSync(diskRoot);
+      disk = Math.round((1 - st.bavail / st.blocks) * 100);
+    } catch { /* desteklenmiyor */ }
+    res.json({
+      cpu: total > 0 ? Math.round((1 - idle / total) * 100) : 0,
+      ram: Math.round((1 - os.freemem() / os.totalmem()) * 100),
+      disk,
+    });
+  });
+
+  // KAPAT düğmesi: uygulamayı kapatır.
+  app.post('/api/quit', (req, res) => {
+    res.json({ ok: Boolean(onQuit) });
+    if (onQuit) setTimeout(onQuit, 150);
   });
 
   // ---------- Güncelleme ----------

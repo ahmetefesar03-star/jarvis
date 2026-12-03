@@ -1,10 +1,10 @@
 // Canvas küre: duruma göre renk/hareket, ses seviyesine göre nabız.
 
 const STATES = {
-  uyku:      { r: 40,  g: 60,  b: 140, breath: 0.035, breathSpeed: 0.6, gain: 0.12, wobble: 0.012, spin: 0.25, glow: 0.35 },
-  dinliyor:  { r: 0,   g: 210, b: 230, breath: 0.015, breathSpeed: 1.2, gain: 0.55, wobble: 0.03,  spin: 0.6,  glow: 0.85 },
-  dusunuyor: { r: 150, g: 90,  b: 255, breath: 0.02,  breathSpeed: 2.2, gain: 0.08, wobble: 0.08,  spin: 2.6,  glow: 0.7  },
-  konusuyor: { r: 255, g: 170, b: 40,  breath: 0.01,  breathSpeed: 1.0, gain: 0.55, wobble: 0.045, spin: 1.1,  glow: 0.9  },
+  uyku:      { r: 70,  g: 92,  b: 104, breath: 0.03,  breathSpeed: 0.5, gain: 0.08, wobble: 0.006, spin: 0.15, glow: 0.22 },
+  dinliyor:  { r: 72,  g: 190, b: 212, breath: 0.012, breathSpeed: 1.1, gain: 0.4,  wobble: 0.02,  spin: 0.5,  glow: 0.5  },
+  dusunuyor: { r: 128, g: 116, b: 220, breath: 0.018, breathSpeed: 2.0, gain: 0.06, wobble: 0.05,  spin: 2.0,  glow: 0.45 },
+  konusuyor: { r: 214, g: 140, b: 82,  breath: 0.01,  breathSpeed: 1.0, gain: 0.4,  wobble: 0.03,  spin: 0.9,  glow: 0.55 },
 };
 
 export const ORB_STATES = Object.keys(STATES);
@@ -80,14 +80,31 @@ export class Orb {
     const { ctx, w, h, cur, level, time } = this;
     ctx.clearRect(0, 0, w, h);
 
-    const wide = w >= 760;
+    // Yerleşim: geniş HUD'da küre ortada kalır, kart gelince yukarı kayıp küçülür.
+    const hud = w >= 1100;
+    const wide = !hud && w >= 760;
     const sh = this.shift;
     const cx = wide ? w * (0.5 - 0.22 * sh) : w / 2;
-    const cy = wide ? h * 0.45 : h * (0.45 - 0.17 * sh);
-    const base = Math.min(w, h) * 0.17 * (wide ? 1 - 0.12 * sh : 1 - 0.3 * sh);
+    const cy = hud ? h * (0.44 - 0.2 * sh) : wide ? h * 0.45 : h * (0.42 - 0.16 * sh);
+    const base = Math.min(w, h) * (hud ? 0.11 : 0.14) * (wide ? 1 - 0.12 * sh : 1 - 0.4 * sh);
     const breath = Math.sin(time * cur.breathSpeed * Math.PI * 2 * 0.5) * cur.breath;
     const R = base * (1 + breath + level * cur.gain + this.kick * 0.35);
     const r = cur.r | 0, g = cur.g | 0, b = cur.b | 0;
+
+    // İnce halkalar (sakin HUD görünümü)
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = `rgba(${r},${g},${b},0.10)`;
+    ctx.beginPath(); ctx.arc(cx, cy, base * 1.9, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = `rgba(${r},${g},${b},0.07)`;
+    ctx.setLineDash([2, 10]);
+    ctx.lineDashOffset = -time * 6;
+    ctx.beginPath(); ctx.arc(cx, cy, base * 2.6, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([40, 30]);
+    ctx.lineDashOffset = time * 10;
+    ctx.strokeStyle = `rgba(${r},${g},${b},${0.06 + level * 0.12})`;
+    ctx.beginPath(); ctx.arc(cx, cy, base * 3.3, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
 
     // Dış parıltı
     const glowR = R * (2.0 + level * 0.6);
@@ -118,10 +135,11 @@ export class Orb {
     ctx.closePath();
 
     const body = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.35, R * 0.05, cx, cy, R * 1.1);
-    const lr = Math.min(255, r + 120), lg = Math.min(255, g + 120), lb = Math.min(255, b + 120);
-    body.addColorStop(0, `rgba(${lr},${lg},${lb},0.95)`);
-    body.addColorStop(0.45, `rgba(${r},${g},${b},0.9)`);
-    body.addColorStop(1, `rgba(${(r * 0.25) | 0},${(g * 0.25) | 0},${(b * 0.25) | 0},0.95)`);
+    const lr = Math.min(255, r + 70), lg = Math.min(255, g + 70), lb = Math.min(255, b + 70);
+    const a = Math.min(1, 0.45 + cur.glow); // uykuda daha soluk gövde
+    body.addColorStop(0, `rgba(${lr},${lg},${lb},${0.95 * a})`);
+    body.addColorStop(0.45, `rgba(${r},${g},${b},${0.9 * a})`);
+    body.addColorStop(1, `rgba(${(r * 0.25) | 0},${(g * 0.25) | 0},${(b * 0.25) | 0},${0.95 * a})`);
     ctx.fillStyle = body;
     ctx.fill();
 
