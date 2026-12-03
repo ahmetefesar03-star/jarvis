@@ -1,0 +1,56 @@
+'use strict';
+
+// Ayar deposu. API anahtarları Windows'un şifrelemesiyle (Electron safeStorage / DPAPI) saklanır.
+
+const fs = require('fs');
+const path = require('path');
+
+const SECRETS = new Set(['claudeKey', 'xiKey']);
+
+const DEFAULTS = {
+  model: 'claude-opus-5-5',
+  effort: 'low',
+  web: true,
+  confirmAlways: false,
+  xiVoiceId: 'tILIOdKERNNbBHVEXk7I', // kullanıcının seçtiği ElevenLabs sesi
+  xiVoiceName: 'Jarvis sesi',
+  xiModel: 'eleven_flash_v2_5',
+  homeCity: 'İstanbul',
+  sttModel: 'scribe_v1',
+};
+
+function createStore(file, safeStorage) {
+  let data = {};
+  try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* ilk çalıştırma */ }
+
+  const canEncrypt = () => Boolean(safeStorage && safeStorage.isEncryptionAvailable());
+  const encode = (v) => (canEncrypt()
+    ? 'enc:' + safeStorage.encryptString(v).toString('base64')
+    : 'raw:' + Buffer.from(v, 'utf8').toString('base64'));
+  const decode = (v) => {
+    try {
+      if (typeof v !== 'string' || !v) return '';
+      if (v.startsWith('enc:')) return canEncrypt() ? safeStorage.decryptString(Buffer.from(v.slice(4), 'base64')) : '';
+      if (v.startsWith('raw:')) return Buffer.from(v.slice(4), 'base64').toString('utf8');
+    } catch { /* başka bilgisayardan kopyalanmış ayar çözülemez */ }
+    return '';
+  };
+
+  return {
+    get(key) {
+      if (SECRETS.has(key)) return decode(data[key]);
+      return key in data ? data[key] : DEFAULTS[key];
+    },
+    set(values) {
+      for (const [k, v] of Object.entries(values)) {
+        if (v === undefined) continue;
+        if (SECRETS.has(k)) data[k] = v ? encode(String(v).trim()) : '';
+        else data[k] = v;
+      }
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(data, null, 2));
+    },
+  };
+}
+
+module.exports = { createStore, DEFAULTS };

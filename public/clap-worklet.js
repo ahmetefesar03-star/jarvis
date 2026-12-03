@@ -1,0 +1,155 @@
+// AudioWorkletProcessor: çift alkış algılama.
+//
+// Her blokta (128 örnek ≈ 2,7 ms) tepe ve RMS hesaplanır.
+// Alkış adayı: ani yükseliş + tepe arka plan gürültüsünün çok üstünde.
+// Onay: aday ~150 ms içinde hızla sönmeli (sürekli sesler elenir) ve
+//       sesi "parlak" olmalı (alkış tiz/geniş bantlı, konuşma ağırlıklı pes).
+// İki onaylı alkış arası 0,2–0,8 sn ise 'double-clap' mesajı gönderilir.
+
+const MIN_GAP = 0.2;
+const MAX_GAP = 0.8;
+const ATTACK_WINDOW = 0.02;  // tepe RMS'inin toplandığı süre
+const DECAY_DEADLINE = 0.15; // bu süre içinde sönmezse alkış değil
+const DECAY_RATIO = 0.3;     // tepe RMS'inin bu oranının altına düşmeli
+const REFRACTORY = 0.12;     // yankının ikinci alkış sayılmaması için
+const RISE_FACTOR = 4;       // ~10 ms öncesine göre RMS en az bu kat artmalı
+const HISTORY = 4;           // ~10 ms (4 blok)
+// Parlaklık: türev enerjisi / sinyal enerjisi = 4·sin²(π·f/sr).
+// Ağırlık merkezi ~1,5 kHz'in altındaki sesler (konuşma, vurma, tok darbeler) elenir.
+const MIN_CENTROID_HZ = 1500;
+const MIN_BRIGHTNESS = 4 * Math.sin((Math.PI * MIN_CENTROID_HZ) / sampleRate) ** 2;
+
+class ClapDetector extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.floor = 0.002;            // arka plan RMS (yavaş EMA)
+    this.hist = new Float32Array(HISTORY);
+    this.histIdx = 0;
+    this.prevSample = 0;
+    this.candidate = null;         // { t, maxRms, peak }
+    this.lastClapT = -10;
+    this.refractoryUntil = 0;
+    this.debugPeak = 0;
+    this.lastDebugT = 0;
+    this.setSensitivity(5);
+
+    this.port.onmessage = (e) => {
+      const msg = e.data || {};
+      if (msg.type === 'sensitivity') this.setSensitivity(Number(msg.value));
+    };
+  }
+
+  // 1 (az hassas) … 10 (çok hassas)
+  setSensitivity(v) {
+    const s = (Math.min(10, Math.max(1, v || 5)) - 1) / 9;
+    this.ratio = 40 * Math.pow(6 / 40, s);        // tepe / taban oranı: 40 → 6
+    this.minPeak = 0.35 * Math.pow(0.03 / 0.35, s); // mutlak alt sınır: 0.35 → 0.03
+  }
+
+  threshold() {
+    return Math.max(this.minPeak, this.floor * this.ratio);
+  }
+
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+
+    let peak = 0;
+    let sum = 0;
+    let dsum = 0;
+    let prev = this.prevSample;
+    for (let i = 0; i < ch.length; i++) {
+      const v = ch[i];
+      const a = v < 0 ? -v : v;
+      if (a > peak) peak = a;
+      sum += v * v;
+      const d = v - prev;
+      dsum += d * d;
+      prev = v;
+    }
+    this.prevSample = prev;
+    const rms = Math.sqrt(sum / ch.length);
+    const t = currentTime;
+    const oldRms = this.hist[this.histIdx]; // HISTORY blok önceki RMS
+
+    if (peak > this.debugPeak) this.debugPeak = peak;
+
+    if (this.candidate) {
+      this.checkCandidate(t, rms, peak, sum, dsum);
+    } else if (
+      t >= this.refractoryUntil &&
+      peak > this.threshold() &&
+      rms > oldRms * RISE_FACTOR + 1e-4
+    ) {
+      this.candidate = { t, maxRms: rms, peak, e: sum, de: dsum };
+    } else {
+      // Taban: yavaş yükselir (alkışlar şişirmesin), hızlı düşer.
+      const alpha = rms > this.floor ? 0.002 : 0.02;
+      this.floor += (rms - this.floor) * alpha;
+      if (this.floor < 1e-4) this.floor = 1e-4;
+    }
+
+    this.hist[this.histIdx] = rms;
+    this.histIdx = (this.histIdx + 1) % HISTORY;
+
+    if (t - this.lastDebugT > 0.1) {
+      this.port.postMessage({
+        type: 'debug',
+        peak: this.debugPeak,
+        threshold: this.threshold(),
+        floor: this.floor,
+      });
+      this.debugPeak = 0;
+      this.lastDebugT = t;
+    }
+    return true;
+  }
+
+  checkCandidate(t, rms, peak, e, de) {
+    const c = this.candidate;
+    const age = t - c.t;
+
+    if (age < ATTACK_WINDOW) {
+      if (rms > c.maxRms) c.maxRms = rms;
+      if (peak > c.peak) c.peak = peak;
+      c.e += e;
+      c.de += de;
+      return;
+    }
+    if (!c.checkedBrightness) {
+      c.checkedBrightness = true;
+      if (c.de < c.e * MIN_BRIGHTNESS) {
+        this.candidate = null;
+        this.refractoryUntil = t + 0.05;
+        this.port.postMessage({ type: 'rejected', reason: 'dull' });
+        return;
+      }
+    }
+    if (rms < c.maxRms * DECAY_RATIO) {
+      this.candidate = null;
+      this.refractoryUntil = Math.max(c.t + REFRACTORY, t + 0.03);
+      this.onClap(c);
+      return;
+    }
+    if (age > DECAY_DEADLINE) {
+      // Sürekli ses: alkış değil. Bir süre yeni aday arama.
+      this.candidate = null;
+      this.refractoryUntil = t + 0.05;
+      this.port.postMessage({ type: 'rejected', reason: 'sustained' });
+    }
+  }
+
+  onClap(c) {
+    this.port.postMessage({ type: 'clap', peak: c.peak, t: c.t });
+    const gap = c.t - this.lastClapT;
+    if (gap < MIN_GAP) return; // çok yakın: yankı veya titreşim, yok say
+    if (gap <= MAX_GAP) {
+      this.port.postMessage({ type: 'double-clap', gap });
+      this.lastClapT = -10; // üçüncü alkış yeni bir dizi başlatsın
+    } else {
+      this.lastClapT = c.t;
+    }
+  }
+}
+
+registerProcessor('clap-detector', ClapDetector);

@@ -1,0 +1,257 @@
+'use strict';
+
+// Anahtar gerektirmeyen gerçek veri kaynakları: Open-Meteo (hava), TCMB (döviz),
+// Wikipedia (kişi/yer/kavram) ve Türkçe haber RSS akışları.
+// Sonuçlar kısa süre bellekte tutulur; her istek 8 sn'de zaman aşımına uğrar.
+
+const UA = 'JARVIS/2.2 (kisisel sesli asistan)';
+const TIMEOUT_MS = 8000;
+const cache = new Map(); // anahtar -> { at, ttl, value }
+
+// Test için adresler değiştirilebilir; varsayılanlar gerçek servisler.
+const URLS = {
+  geocode: process.env.JARVIS_TEST_GEOCODE_URL || 'https://geocoding-api.open-meteo.com/v1/search',
+  forecast: process.env.JARVIS_TEST_FORECAST_URL || 'https://api.open-meteo.com/v1/forecast',
+  tcmb: process.env.JARVIS_TEST_TCMB_URL || 'https://www.tcmb.gov.tr/kurlar',
+  wiki: process.env.JARVIS_TEST_WIKI_URL || 'https://tr.wikipedia.org',
+};
+
+const NEWS_SOURCES = [
+  { ad: 'BBC Türkçe', url: 'https://feeds.bbci.co.uk/turkce/rss.xml', kategori: 'gundem' },
+  { ad: 'DW Türkçe', url: 'https://rss.dw.com/rdf/rss-tur-all', kategori: 'dunya' },
+  { ad: 'Euronews Türkçe', url: 'https://tr.euronews.com/rss', kategori: 'dunya' },
+  { ad: 'TRT Haber', url: 'https://www.trthaber.com/sondakika.rss', kategori: 'gundem' },
+  { ad: 'NTV', url: 'https://www.ntv.com.tr/gundem.rss', kategori: 'gundem' },
+  { ad: 'NTV Ekonomi', url: 'https://www.ntv.com.tr/ekonomi.rss', kategori: 'ekonomi' },
+  { ad: 'NTV Teknoloji', url: 'https://www.ntv.com.tr/teknoloji.rss', kategori: 'teknoloji' },
+  { ad: 'NTV Spor', url: 'https://www.ntv.com.tr/spor.rss', kategori: 'spor' },
+];
+if (process.env.JARVIS_TEST_NEWS_URL) {
+  NEWS_SOURCES.splice(0, NEWS_SOURCES.length,
+    { ad: 'Test Haber', url: process.env.JARVIS_TEST_NEWS_URL, kategori: 'gundem' },
+    { ad: 'Test Ekonomi', url: process.env.JARVIS_TEST_NEWS_URL + '?ekonomi', kategori: 'ekonomi' });
+}
+
+async function fetchText(url) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
+  try {
+    const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: '*/*' }, signal: ac.signal });
+    if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status });
+    return await r.text();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function cached(key, ttlMs, fn) {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < hit.ttl) return hit.value;
+  const value = await fn();
+  cache.set(key, { at: Date.now(), ttl: ttlMs, value });
+  if (cache.size > 300) cache.delete(cache.keys().next().value);
+  return value;
+}
+
+// ---------- Hava (Open-Meteo) ----------
+const WMO = {
+  0: ['açık', 'sun'], 1: ['az bulutlu', 'sun'], 2: ['parçalı bulutlu', 'cloud'], 3: ['kapalı', 'cloud'],
+  45: ['sisli', 'cloud-fog'], 48: ['kırağılı sis', 'cloud-fog'],
+  51: ['hafif çisenti', 'cloud-rain'], 53: ['çisenti', 'cloud-rain'], 55: ['yoğun çisenti', 'cloud-rain'],
+  56: ['dondurucu çisenti', 'cloud-rain'], 57: ['dondurucu çisenti', 'cloud-rain'],
+  61: ['hafif yağmurlu', 'cloud-rain'], 63: ['yağmurlu', 'cloud-rain'], 65: ['şiddetli yağmurlu', 'cloud-rain'],
+  66: ['dondurucu yağmur', 'cloud-rain'], 67: ['dondurucu yağmur', 'cloud-rain'],
+  71: ['hafif karlı', 'cloud-snow'], 73: ['karlı', 'cloud-snow'], 75: ['yoğun karlı', 'cloud-snow'], 77: ['kar taneli', 'cloud-snow'],
+  80: ['sağanak', 'cloud-rain'], 81: ['kuvvetli sağanak', 'cloud-rain'], 82: ['şiddetli sağanak', 'cloud-rain'],
+  85: ['kar sağanağı', 'cloud-snow'], 86: ['yoğun kar sağanağı', 'cloud-snow'],
+  95: ['gök gürültülü fırtına', 'cloud-lightning'], 96: ['dolu ve fırtına', 'cloud-lightning'], 99: ['şiddetli dolu ve fırtına', 'cloud-lightning'],
+};
+const wmo = (code) => WMO[code] || ['bilinmiyor', 'cloud'];
+
+async function getWeather(city) {
+  const name = String(city || '').trim() || 'İstanbul';
+  return cached('hava:' + name.toLocaleLowerCase('tr-TR'), 10 * 60_000, async () => {
+    const g = JSON.parse(await fetchText(`${URLS.geocode}?name=${encodeURIComponent(name)}&count=1&language=tr&format=json`));
+    const place = g && Array.isArray(g.results) && g.results[0];
+    if (!place) return { hata: `"${name}" adlı yer bulunamadı.` };
+    const q = new URLSearchParams({
+      latitude: String(place.latitude),
+      longitude: String(place.longitude),
+      current: 'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m',
+      daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+      timezone: 'auto',
+      forecast_days: '3',
+    });
+    const f = JSON.parse(await fetchText(`${URLS.forecast}?${q}`));
+    const c = f.current || {};
+    const d = f.daily || {};
+    const days = (d.time || []).map((t, i) => ({
+      tarih: t,
+      durum: wmo(d.weather_code && d.weather_code[i])[0],
+      en_yuksek: d.temperature_2m_max && d.temperature_2m_max[i],
+      en_dusuk: d.temperature_2m_min && d.temperature_2m_min[i],
+      yagis_olasiligi: d.precipitation_probability_max ? d.precipitation_probability_max[i] : null,
+    }));
+    return {
+      kaynak: 'Open-Meteo',
+      yer: [place.name, place.admin1, place.country].filter(Boolean).join(', '),
+      sehir: place.name,
+      koordinat: { lat: place.latitude, lon: place.longitude },
+      simdi: {
+        zaman: c.time,
+        sicaklik: c.temperature_2m,
+        hissedilen: c.apparent_temperature,
+        nem: c.relative_humidity_2m,
+        ruzgar_kmh: c.wind_speed_10m,
+        durum: wmo(c.weather_code)[0],
+        ikon: wmo(c.weather_code)[1],
+      },
+      gunler: days,
+    };
+  });
+}
+
+// ---------- Döviz (TCMB) ----------
+const CURRENCIES = ['USD', 'EUR', 'GBP'];
+
+function parseTcmb(xml) {
+  const dateM = xml.match(/Tarih="([\d.]+)"/);
+  const out = { tarih: dateM ? dateM[1] : null, kurlar: {} };
+  const re = /<Currency\b[^>]*CurrencyCode="([A-Z]{3})"[^>]*>([\s\S]*?)<\/Currency>/g;
+  let m;
+  while ((m = re.exec(xml))) {
+    if (!CURRENCIES.includes(m[1])) continue;
+    const sell = (m[2].match(/<ForexSelling>([\d.]+)<\/ForexSelling>/) || [])[1];
+    const buy = (m[2].match(/<ForexBuying>([\d.]+)<\/ForexBuying>/) || [])[1];
+    if (sell) out.kurlar[m[1]] = { satis: Number(sell), alis: buy ? Number(buy) : null };
+  }
+  return out;
+}
+
+const pad = (n) => String(n).padStart(2, '0');
+
+async function getMarkets() {
+  return cached('kur', 30 * 60_000, async () => {
+    const today = parseTcmb(await fetchText(`${URLS.tcmb}/today.xml`));
+    // Son 7 iş günü geçmişi (grafik için). Hafta sonu/tatil günleri 404 döner, atlanır.
+    const history = [];
+    const day = new Date();
+    for (let i = 1; i <= 12 && history.length < 7; i++) {
+      const t = new Date(day.getTime() - i * 86400_000);
+      if (t.getDay() === 0 || t.getDay() === 6) continue;
+      const ym = `${t.getFullYear()}${pad(t.getMonth() + 1)}`;
+      const dmy = `${pad(t.getDate())}${pad(t.getMonth() + 1)}${t.getFullYear()}`;
+      try {
+        const p = parseTcmb(await fetchText(`${URLS.tcmb}/${ym}/${dmy}.xml`));
+        if (p.kurlar.USD) history.unshift({ tarih: p.tarih, USD: p.kurlar.USD.satis, EUR: p.kurlar.EUR && p.kurlar.EUR.satis });
+      } catch { /* tatil veya erişim sorunu */ }
+    }
+    if (today.kurlar.USD && (!history.length || history[history.length - 1].tarih !== today.tarih)) {
+      history.push({ tarih: today.tarih, USD: today.kurlar.USD.satis, EUR: today.kurlar.EUR && today.kurlar.EUR.satis });
+    }
+    return {
+      kaynak: 'TCMB (döviz satış kuru)',
+      tarih: today.tarih,
+      not: 'TCMB kurları iş günlerinde 15.30\'da açıklanır; tarih bugünden eskiyse son açıklanan kurdur.',
+      kurlar: today.kurlar,
+      gecmis: history,
+    };
+  });
+}
+
+// ---------- Wikipedia ----------
+async function wikiLookup(query) {
+  const q = String(query || '').trim();
+  if (!q) return { hata: 'Aranacak bir şey verilmedi.' };
+  return cached('wiki:' + q.toLocaleLowerCase('tr-TR'), 24 * 3600_000, async () => {
+    const s = JSON.parse(await fetchText(`${URLS.wiki}/w/api.php?action=query&list=search&srlimit=1&format=json&srsearch=${encodeURIComponent(q)}`));
+    const hit = s && s.query && Array.isArray(s.query.search) && s.query.search[0];
+    if (!hit) return { hata: `Wikipedia'da "${q}" bulunamadı.` };
+    const p = JSON.parse(await fetchText(`${URLS.wiki}/api/rest_v1/page/summary/${encodeURIComponent(hit.title.replace(/ /g, '_'))}`));
+    return {
+      kaynak: 'Wikipedia',
+      baslik: p.title || hit.title,
+      ozet: String(p.extract || '').slice(0, 1800),
+      gorsel: p.thumbnail && /^https:\/\/upload\.wikimedia\.org\//.test(p.thumbnail.source) ? p.thumbnail.source : null,
+      koordinat: p.coordinates ? { lat: p.coordinates.lat, lon: p.coordinates.lon } : null,
+      adres: p.content_urls && p.content_urls.desktop ? p.content_urls.desktop.page : null,
+    };
+  });
+}
+
+// ---------- Haberler (RSS) ----------
+const decode = (s) => String(s || '')
+  .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+  .replace(/<[^>]+>/g, ' ')
+  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&#(\d+);/g, (m, n) => String.fromCharCode(Number(n)))
+  .replace(/\s+/g, ' ').trim();
+
+const tag = (block, name) => {
+  const m = block.match(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)</${name}>`, 'i'));
+  return m ? decode(m[1]) : '';
+};
+
+function parseFeed(xml, source) {
+  const items = [];
+  const re = /<item\b[\s\S]*?<\/item>|<entry\b[\s\S]*?<\/entry>/gi;
+  let m;
+  while ((m = re.exec(xml)) && items.length < 25) {
+    const b = m[0];
+    const title = tag(b, 'title');
+    if (!title) continue;
+    const linkTag = tag(b, 'link') || ((b.match(/<link[^>]*href="([^"]+)"/i) || [])[1] || '');
+    const dateStr = tag(b, 'pubDate') || tag(b, 'dc:date') || tag(b, 'updated') || tag(b, 'published');
+    const t = Date.parse(dateStr);
+    items.push({
+      title: title.slice(0, 220),
+      summary: (tag(b, 'description') || tag(b, 'summary')).slice(0, 400),
+      url: /^https?:\/\//.test(linkTag) ? linkTag : null,
+      published_at: Number.isFinite(t) ? new Date(t).toISOString() : null,
+      source: source.ad,
+      category: source.kategori,
+    });
+  }
+  return items;
+}
+
+const norm = (s) => s.toLocaleLowerCase('tr-TR').replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter((w) => w.length > 3);
+function similar(a, b) {
+  const A = new Set(norm(a));
+  const B = new Set(norm(b));
+  if (!A.size || !B.size) return false;
+  let common = 0;
+  for (const w of A) if (B.has(w)) common++;
+  return common / Math.min(A.size, B.size) >= 0.6;
+}
+
+async function getNews({ categories, exclude, limit } = {}) {
+  const want = Array.isArray(categories) && categories.length ? new Set(categories) : null;
+  const skip = new Set(Array.isArray(exclude) ? exclude : []);
+  const sources = NEWS_SOURCES.filter((s) => (!want || want.has(s.kategori)) && !skip.has(s.kategori));
+  const results = await Promise.all(sources.map((s) => cached('rss:' + s.url, 5 * 60_000,
+    async () => parseFeed(await fetchText(s.url), s)).then((items) => ({ ok: true, items }), () => ({ ok: false, items: [], source: s.ad }))));
+  const since = Date.now() - 24 * 3600_000;
+  const all = results.flatMap((r) => r.items)
+    .filter((it) => !it.published_at || Date.parse(it.published_at) >= since)
+    .sort((a, b) => (Date.parse(b.published_at || 0) || 0) - (Date.parse(a.published_at || 0) || 0));
+  // Aynı olayı anlatan haberleri birleştir (kaynakları bir araya topla).
+  const merged = [];
+  for (const it of all) {
+    const same = merged.find((x) => similar(x.title, it.title));
+    if (same) {
+      if (!same.sources.includes(it.source)) same.sources.push(it.source);
+    } else {
+      merged.push({ ...it, sources: [it.source] });
+    }
+    if (merged.length >= Math.min(Number(limit) || 25, 40)) break;
+  }
+  return {
+    alinma_zamani: new Date().toISOString(),
+    taranan_kaynak: results.filter((r) => r.ok).length,
+    erisilemeyen: results.filter((r) => !r.ok).map((r) => r.source),
+    items: merged.map((it, i) => ({ id: 'n' + (i + 1), ...it })),
+  };
+}
+
+module.exports = { getWeather, getMarkets, wikiLookup, getNews, parseTcmb, parseFeed, wmo };

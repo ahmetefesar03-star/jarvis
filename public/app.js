@@ -1,0 +1,775 @@
+import { Orb } from './orb.js';
+import { AudioEngine } from './audio.js';
+import { Recognizer, CloudRecognizer, Speaker, recognitionErrorMessage } from './speech.js';
+import { askClaude, sendConfirm, resetChat, ChatError } from './chat.js';
+import { SceneView } from './scene.js';
+
+const LABELS = {
+  uyku: 'Uyku',
+  dinliyor: 'Dinliyor…',
+  dusunuyor: 'Düşünüyor…',
+  konusuyor: 'Konuşuyor…',
+};
+const SENS_KEY = 'asistan.sensitivity';
+
+const $ = (id) => document.getElementById(id);
+const statusEl = $('status');
+const youEl = $('caption-you');
+const botEl = $('caption-bot');
+const activityEl = $('activity');
+const noticeEl = $('notice');
+const timersEl = $('timers');
+const overlay = $('start-overlay');
+const startBtn = $('start-btn');
+const startErr = $('start-error');
+const panel = $('panel');
+const sens = $('sens');
+const sensVal = $('sens-val');
+const sleepBtn = $('sleep-btn');
+const newChatBtn = $('new-chat-btn');
+const debugEl = $('debug');
+const askForm = $('ask-form');
+const askText = $('ask-text');
+const confirmBox = $('confirm');
+const confirmTitle = $('confirm-title');
+const confirmDetail = $('confirm-detail');
+const confirmYes = $('confirm-yes');
+const confirmNo = $('confirm-no');
+
+const IS_APP = /Electron/i.test(navigator.userAgent); // JARVIS.exe içinde mi?
+const engine = new AudioEngine();
+// Bağımsız uygulamada tarayıcının konuşma tanıması çalışmadığı için ElevenLabs kullanılır.
+const recognizer = (IS_APP || !(window.SpeechRecognition || window.webkitSpeechRecognition))
+  ? new CloudRecognizer(engine)
+  : new Recognizer();
+const NO_STT_MSG = 'Konuşarak kullanmak için sol üstteki ⚙️ Ayarlar\'dan ElevenLabs anahtarı girin. Şimdilik alttaki kutuya yazabilirsiniz.';
+const speaker = new Speaker();
+let state = 'uyku';
+let session = 0;        // her iptalde artar; eski işlerin sonuçları yok sayılır
+let chatAbort = null;
+
+// ---------- Küre ----------
+function levelFor(time) {
+  if (state === 'konusuyor') {
+    const xl = speaker.getLevel(); // ElevenLabs çalıyorsa gerçek ses seviyesi
+    if (xl !== null) return xl;
+    // Tarayıcı sesi ses verisi vermediği için konuşurken simülasyon
+    if (!speaker.speaking) return 0.1;
+    return (Math.sin(time * 9) * 0.5 + 0.5) * (Math.sin(time * 2.3) * 0.3 + 0.7);
+  }
+  return engine.getLevel();
+}
+const orb = new Orb($('orb'), levelFor);
+const scene = new SceneView($('scene'));
+scene.onChange = (on) => orb.setShift(on);
+let lastActive = 0; // son etkileşim zamanı (uzun aradan sonra uyanınca karşılama yapılır)
+orb.start();
+
+function setState(next) {
+  if (!LABELS[next] || next === state) return;
+  state = next;
+  orb.setState(next);
+  statusEl.textContent = LABELS[next];
+  document.body.dataset.state = next;
+}
+window.asistan = { get state() { return state; } }; // konsoldan inceleme için
+
+// ---------- Altyazı ----------
+function setYou(text) { youEl.textContent = text ? `Siz: ${text}` : ''; }
+function setBot(text) { botEl.textContent = text ? `Jarvis: ${text}` : ''; }
+function setActivity(text) { activityEl.textContent = text || ''; }
+function showNotice(text) {
+  noticeEl.textContent = text || '';
+  noticeEl.hidden = !text;
+}
+
+// ---------- Onay penceresi ----------
+let confirmId = null;
+let confirmTimer = 0;
+function openConfirm(ev) {
+  confirmId = ev.id;
+  confirmTitle.textContent = ev.title;
+  confirmDetail.textContent = ev.detail;
+  confirmBox.hidden = false;
+  confirmNo.focus();
+  clearTimeout(confirmTimer);
+  confirmTimer = setTimeout(() => closeConfirm(), (ev.timeoutSec || 60) * 1000);
+  speaker.announce('Bu işlem için onayınız gerekiyor.');
+}
+function closeConfirm(id) {
+  if (id && id !== confirmId) return;
+  clearTimeout(confirmTimer);
+  confirmId = null;
+  confirmBox.hidden = true;
+}
+function answerConfirm(ok) {
+  if (!confirmId) return;
+  sendConfirm(confirmId, ok);
+  closeConfirm();
+  setActivity(ok ? '⚙️ Onaylandı' : '✋ Reddedildi');
+}
+confirmYes.addEventListener('click', () => answerConfirm(true));
+confirmNo.addEventListener('click', () => answerConfirm(false));
+
+// ---------- Zamanlayıcılar ----------
+const timers = new Set();
+function addTimer(seconds, label) {
+  const t = { label, end: Date.now() + seconds * 1000 };
+  t.handle = setTimeout(() => {
+    timers.delete(t);
+    renderTimers();
+    beep();
+    showNotice(`⏰ ${label}`);
+    speaker.announce(`Efendim, hatırlatma: ${label}`);
+  }, seconds * 1000);
+  timers.add(t);
+  renderTimers();
+}
+function renderTimers() {
+  const now = Date.now();
+  timersEl.textContent = [...timers].map((t) => {
+    const s = Math.max(0, Math.round((t.end - now) / 1000));
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return `⏰ ${t.label} ${mm}:${ss}`;
+  }).join('   ');
+}
+setInterval(() => { if (timers.size) renderTimers(); }, 1000);
+function beep() {
+  const ctx = engine.ctx;
+  if (!ctx) return;
+  for (let i = 0; i < 3; i++) {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.value = 880;
+    g.gain.value = 0.15;
+    o.connect(g).connect(ctx.destination);
+    const t0 = ctx.currentTime + i * 0.35;
+    o.start(t0);
+    o.stop(t0 + 0.18);
+  }
+}
+
+// ---------- Akış ----------
+function cancelAll() {
+  session++;
+  recognizer.abort();
+  speaker.cancel();
+  if (chatAbort) chatAbort.abort();
+  chatAbort = null;
+  closeConfirm();
+  setActivity('');
+}
+
+function goSleep() {
+  cancelAll();
+  scene.clear();
+  setState('uyku');
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  if (h >= 5 && h < 12) return { metin: 'Günaydın efendim. Sizi dinliyorum.', ikon: 'coffee', baslik: 'Günaydın' };
+  if (h >= 12 && h < 18) return { metin: 'İyi günler efendim. Buyurun.', ikon: 'sun', baslik: 'İyi günler' };
+  if (h >= 18 && h < 23) return { metin: 'İyi akşamlar efendim. Buyurun.', ikon: 'moon', baslik: 'İyi akşamlar' };
+  return { metin: 'Bu saatte mi efendim? Peki, buyurun.', ikon: 'moon', baslik: 'Gece mesaisi' };
+}
+
+// Alkışla uyanış: küre parlar; uzun bir aradan sonraysa saate göre karşılar, sonra dinler.
+async function wake() {
+  orb.pulse();
+  const longBreak = Date.now() - lastActive > 10 * 60_000;
+  lastActive = Date.now();
+  if (!longBreak) return listenTurn();
+  cancelAll();
+  const my = session;
+  const g = greeting();
+  setYou('');
+  setBot(g.metin);
+  setState('konusuyor');
+  const done = speaker.begin();
+  speaker.onStart = null;
+  speaker.onIdle = null;
+  speaker.mark(() => { if (my === session) scene.show({ tip: 'ikon', ikon: g.ikon, baslik: g.baslik }); });
+  speaker.push(g.metin);
+  speaker.end();
+  await done;
+  if (my === session) listenTurn();
+}
+
+// Dinle → (konuşma varsa) Claude'a sor → seslendir → tekrar dinle. Sessizlikte uyku.
+async function listenTurn() {
+  cancelAll();
+  const my = session;
+  setState('dinliyor');
+  if (!recognizer.supported) {
+    showNotice(recognizer instanceof CloudRecognizer ? NO_STT_MSG
+      : 'Bu tarayıcı konuşma tanımayı desteklemiyor. Chrome veya Edge kullanın ya da alttaki kutuya yazın.');
+    setState('uyku');
+    return;
+  }
+  setYou('…');
+  let text;
+  try {
+    text = await recognizer.listen((t) => { if (my === session) setYou(t || '…'); });
+  } catch (err) {
+    if (my !== session) return;
+    setYou('');
+    showNotice(recognitionErrorMessage(err.code, err.message));
+    setState('uyku');
+    return;
+  }
+  if (my !== session) return;
+  if (!text) {
+    setYou('');
+    setState('uyku'); // kimse konuşmadı
+    return;
+  }
+  await handleUserText(text, my);
+}
+
+async function handleUserText(text, my) {
+  if (my !== session) return;
+  lastActive = Date.now();
+  scene.clear();
+  showNotice('');
+  setYou(text);
+  setBot('');
+  setActivity('');
+  setState('dusunuyor');
+
+  chatAbort = new AbortController();
+  let turnDone = false;
+  const spoken = speaker.begin();
+  speaker.onStart = () => { if (my === session) setState('konusuyor'); };
+  speaker.onIdle = () => { if (my === session && !turnDone) setState('dusunuyor'); };
+
+  let shown = '';
+  const onEvent = (ev) => {
+    if (my !== session) return;
+    switch (ev.t) {
+      case 'text':
+        shown += ev.v;
+        setBot(shown.trim());
+        speaker.push(ev.v);
+        break;
+      case 'status':
+        setActivity(ev.v);
+        break;
+      case 'confirm':
+        openConfirm(ev);
+        break;
+      case 'confirm_end':
+        closeConfirm(ev.id);
+        break;
+      case 'timer':
+        addTimer(ev.seconds, ev.label);
+        break;
+      case 'visual': {
+        const v = ev.v;
+        speaker.mark(() => { if (my === session) scene.show(v); }); // ilgili cümle okunurken göster
+        break;
+      }
+      case 'error':
+        shown += (shown ? ' ' : '') + ev.v;
+        setBot(shown.trim());
+        speaker.push(' ' + ev.v + ' ');
+        break;
+      default:
+        break;
+    }
+  };
+
+  try {
+    await askClaude(text, onEvent, chatAbort.signal);
+  } catch (err) {
+    if (my !== session || err.name === 'AbortError') return;
+    const msg = err instanceof ChatError ? err.message : 'Bağlantı kesildi.';
+    console.error(err);
+    setBot(msg);
+    speaker.push(msg);
+  }
+  if (my !== session) return;
+  turnDone = true;
+  chatAbort = null;
+  closeConfirm();
+  setActivity('');
+  speaker.end();
+  await spoken;
+  if (my !== session) return;
+  listenTurn(); // takip sorusu için dinle
+}
+
+// ---------- Kontroller ----------
+function onTalkKey() {
+  if (state === 'dinliyor') recognizer.stop(); // duyulanı hemen gönder
+  else listenTurn();                           // uyandır ya da sözü kes
+}
+
+engine.onDoubleClap = () => {
+  if (state === 'uyku') wake();
+};
+
+sleepBtn.addEventListener('click', goSleep);
+newChatBtn.addEventListener('click', async () => {
+  cancelAll();
+  setState('uyku');
+  setYou('');
+  setBot('');
+  await resetChat();
+  showNotice('Yeni sohbet başladı.');
+});
+$('orb').addEventListener('click', () => { if (overlay.hidden && confirmBox.hidden && settingsBox.hidden) onTalkKey(); });
+
+document.addEventListener('keydown', (e) => {
+  if (!settingsBox.hidden) {
+    if (e.key === 'Escape') closeSettings();
+    return;
+  }
+  if (!confirmBox.hidden) {
+    if (e.key === 'Escape') { e.preventDefault(); answerConfirm(false); }
+    return; // onay açıkken diğer kısayollar devre dışı (yanlışlıkla onay olmasın)
+  }
+  if (e.target === askText) {
+    if (e.key === 'Escape') askText.blur();
+    return;
+  }
+  if (!overlay.hidden) return;
+  if (e.key === 'Escape') goSleep();
+  else if (e.code === 'Space' && !(e.target instanceof HTMLButtonElement)) {
+    e.preventDefault();
+    onTalkKey();
+  }
+});
+
+askForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = askText.value.trim();
+  if (!text) return;
+  askText.value = '';
+  cancelAll();
+  handleUserText(text, session);
+});
+
+// ---------- Hassasiyet ----------
+function loadSensitivity() {
+  try {
+    const v = Number(localStorage.getItem(SENS_KEY));
+    if (v >= 1 && v <= 10) return v;
+  } catch { /* depolama kapalı olabilir */ }
+  return 5;
+}
+function saveSensitivity(v) {
+  try { localStorage.setItem(SENS_KEY, String(v)); } catch { /* yok say */ }
+}
+const initialSens = loadSensitivity();
+sens.value = String(initialSens);
+sensVal.textContent = String(initialSens);
+sens.addEventListener('input', () => {
+  sensVal.textContent = sens.value;
+  engine.setSensitivity(sens.value);
+  saveSensitivity(sens.value);
+});
+
+// ---------- Hata ayıklama göstergesi ----------
+let clapFlashTimer = 0;
+let lastClapText = '';
+engine.onClap = () => {
+  lastClapText = ' · alkış!';
+  debugEl.classList.add('clap');
+  clearTimeout(clapFlashTimer);
+  clapFlashTimer = setTimeout(() => {
+    lastClapText = '';
+    debugEl.classList.remove('clap');
+  }, 400);
+};
+engine.onDebug = (m) => {
+  debugEl.textContent =
+    `tepe: ${m.peak.toFixed(3)} · eşik: ${m.threshold.toFixed(3)} · taban: ${m.floor.toFixed(4)}${lastClapText}`;
+};
+engine.onEnded = () => {
+  goSleep();
+  startErr.textContent = 'Mikrofon bağlantısı kesildi. Sayfayı yenileyip tekrar başlatın.';
+  startErr.hidden = false;
+  overlay.hidden = false;
+  startBtn.disabled = true;
+};
+
+// ---------- Başlat ----------
+function errorMessage(err) {
+  switch (err && err.name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'Mikrofon izni reddedildi. Adres çubuğundaki kilit simgesinden izin verip tekrar deneyin.';
+    case 'NotFoundError':
+      return 'Mikrofon bulunamadı.';
+    case 'NotReadableError':
+      return 'Mikrofon başka bir uygulama tarafından kullanılıyor olabilir.';
+    default:
+      return (err && err.message) || 'Bilinmeyen hata.';
+  }
+}
+
+let starting = false;
+async function startAssistant(fromClick) {
+  if (starting) return;
+  starting = true;
+  try { await startAssistantInner(fromClick); } finally { starting = false; }
+}
+
+async function startAssistantInner(fromClick) {
+  startBtn.disabled = true;
+  startErr.hidden = true;
+  if (fromClick) speaker.unlock(); // tıklama anında seslendirme iznini al
+  try {
+    await engine.start();
+    if (engine.ctx.state !== 'running') {
+      // Tarayıcı tıklama olmadan sesi başlatmaya izin vermedi.
+      startBtn.disabled = false;
+      return;
+    }
+    engine.setSensitivity(sens.value);
+    overlay.hidden = true;
+    panel.hidden = false;
+    checkSetup();
+  } catch (err) {
+    console.error(err);
+    if (fromClick) {
+      startErr.textContent = errorMessage(err);
+      startErr.hidden = false;
+    }
+    startBtn.disabled = false;
+  }
+}
+
+startBtn.addEventListener('click', () => startAssistant(true));
+
+// Mikrofon izni daha önce verildiyse Başlat'a basmadan aç (masaüstü uygulaması gibi).
+if (navigator.permissions && navigator.permissions.query) {
+  navigator.permissions.query({ name: 'microphone' })
+    .then((st) => { if (st.state === 'granted') startAssistant(false); })
+    .catch(() => {});
+}
+
+
+// Sunucu durumuna göre ses/konuşma tanımayı ayarla; eksik ayarları bildir.
+async function checkSetup() {
+  const notes = [];
+  let health = null;
+  try {
+    health = await (await fetch('/api/health')).json();
+  } catch {
+    notes.push('Jarvis sunucusuna ulaşılamadı.');
+  }
+  if (health) {
+    if (!health.keysConfigured || !health.keysConfigured.claude) {
+      notes.push('Claude API anahtarı girilmemiş: sol üstteki ⚙️ Ayarlar\'dan ekleyin.');
+    }
+    if (recognizer instanceof CloudRecognizer) {
+      recognizer.enabled = Boolean(health.stt);
+      if (!health.stt) notes.push(NO_STT_MSG);
+    }
+    if (health.tts && engine.ctx) {
+      speaker.useElevenLabs(engine.ctx);
+      speaker.onError = (msg) => showNotice(`ElevenLabs: ${msg} Şimdilik bilgisayarın kendi sesi kullanılıyor.`);
+    } else {
+      speaker.disableElevenLabs();
+    }
+  }
+  if (!(recognizer instanceof CloudRecognizer) && !recognizer.supported) {
+    notes.push('Bu tarayıcı konuşma tanımayı desteklemiyor; Chrome veya Edge kullanın.');
+  }
+  showNotice(notes.join(' '));
+  // Sesler geç yüklenebilir; kısa bir süre bekleyip kontrol et.
+  setTimeout(() => {
+    if (speaker.supported && !speaker.hasTurkishVoice && !speaker.usingElevenLabs) {
+      showNotice([...notes, 'Türkçe bilgisayar sesi bulunamadı; daha iyi ses için Ayarlar\'dan ElevenLabs sesi seçin.'].join(' '));
+    }
+  }, 1500);
+  return health;
+}
+
+// ---------- Ayarlar ekranı ----------
+const settingsBox = $('settings');
+const setClaudeKey = $('set-claude-key');
+const setModel = $('set-model');
+const setXiKey = $('set-xi-key');
+const setVoice = $('set-voice');
+const setXiModel = $('set-xi-model');
+const setWeb = $('set-web');
+const setConfirm = $('set-confirm');
+const setCity = $('set-city');
+const setMsg = $('set-msg');
+
+function settingsMessage(text, kind) {
+  setMsg.textContent = text || '';
+  setMsg.className = 'set-msg' + (kind ? ' ' + kind : '');
+}
+
+function setVoiceOptions(voices, selectedId, selectedName) {
+  setVoice.innerHTML = '';
+  const list = voices.slice();
+  if (selectedId && !list.some((v) => v.id === selectedId)) list.unshift({ id: selectedId, name: selectedName || selectedId });
+  if (!list.length) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = 'Önce seslerinizi getirin';
+    setVoice.appendChild(o);
+    return;
+  }
+  for (const v of list) {
+    const o = document.createElement('option');
+    o.value = v.id;
+    o.textContent = v.name + (v.category === 'premade' ? ' (hazır ses)' : '');
+    if (v.id === selectedId) o.selected = true;
+    setVoice.appendChild(o);
+  }
+}
+
+async function openSettings() {
+  settingsMessage('');
+  $('test-claude').textContent = '';
+  $('test-xi').textContent = '';
+  try {
+    const st = await (await fetch('/api/settings')).json();
+    setClaudeKey.value = '';
+    setClaudeKey.placeholder = st.claudeKeySet ? `Kayıtlı (${st.claudeKeyHint}). Değiştirmek için yenisini yapıştırın` : 'sk-ant-...';
+    setXiKey.value = '';
+    setXiKey.placeholder = st.xiKeySet ? `Kayıtlı (${st.xiKeyHint}). Değiştirmek için yenisini yapıştırın` : 'ElevenLabs anahtarı';
+    setModel.value = st.model;
+    setXiModel.value = st.xiModel;
+    setWeb.checked = Boolean(st.web);
+    setCity.value = st.homeCity || '';
+    setConfirm.checked = Boolean(st.confirmAlways);
+    setVoiceOptions([], st.xiVoiceId, st.xiVoiceName);
+  } catch {
+    settingsMessage('Ayarlar okunamadı.', 'err');
+  }
+  settingsBox.hidden = false;
+}
+
+function closeSettings() {
+  settingsBox.hidden = true;
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // Boşluk tuşu tekrar çalışsın
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.message || `Hata (${r.status})`);
+  return j;
+}
+
+async function saveSettings() {
+  const sel = setVoice.selectedOptions[0];
+  const body = {
+    model: setModel.value,
+    xiModel: setXiModel.value,
+    web: setWeb.checked,
+    confirmAlways: setConfirm.checked,
+    homeCity: setCity.value.trim() || undefined,
+    xiVoiceId: setVoice.value,
+    xiVoiceName: sel && setVoice.value ? sel.textContent.replace(/ \(hazır ses\)$/, '') : '',
+  };
+  if (setClaudeKey.value.trim()) body.claudeKey = setClaudeKey.value.trim();
+  if (setXiKey.value.trim()) body.xiKey = setXiKey.value.trim();
+  await postJson('/api/settings', body);
+  if (body.claudeKey) setClaudeKey.placeholder = `Kayıtlı (…${body.claudeKey.slice(-4)})`;
+  if (body.xiKey) setXiKey.placeholder = `Kayıtlı (…${body.xiKey.slice(-4)})`;
+  setClaudeKey.value = '';
+  setXiKey.value = '';
+  await checkSetup();
+  refreshHud();
+}
+
+async function withBusy(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); } catch (err) { settingsMessage(err.message, 'err'); } finally { btn.disabled = false; }
+}
+
+$('set-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  const lineC = $('test-claude');
+  const lineX = $('test-xi');
+  if (setClaudeKey.value.trim() || setXiKey.value.trim()) await saveSettings(); // yeni yapıştırılanı önce kaydet
+  lineC.textContent = 'Claude: deneniyor…';
+  lineX.textContent = 'ElevenLabs: deneniyor…';
+  lineC.className = lineX.className = 'test-line';
+  const r = await postJson('/api/test-keys', {});
+  lineC.textContent = 'Claude: ' + r.claude.message;
+  lineC.className = 'test-line ' + (r.claude.ok ? 'ok' : 'err');
+  lineX.textContent = 'ElevenLabs: ' + r.xi.message;
+  lineX.className = 'test-line ' + (r.xi.ok ? 'ok' : 'err');
+  settingsMessage('');
+}));
+
+// ---------- Türkçe ses önerileri ----------
+const xiLib = $('xi-lib');
+let previewAudio = null;
+function playPreview(url) {
+  if (previewAudio) previewAudio.pause();
+  previewAudio = new Audio('/api/xi/preview?u=' + encodeURIComponent(url));
+  previewAudio.play().catch(() => settingsMessage('Önizleme çalınamadı.', 'err'));
+}
+
+$('set-xi-lib').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  if (setXiKey.value.trim()) await saveSettings();
+  settingsMessage('ElevenLabs kütüphanesi taranıyor…');
+  const r = await fetch('/api/xi/library');
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.message || 'Sesler alınamadı.');
+  xiLib.replaceChildren();
+  if (!j.voices.length) { settingsMessage('Kütüphanede Türkçe erkek ses bulunamadı.', 'err'); return; }
+  for (const v of j.voices) {
+    const row = document.createElement('div');
+    row.className = 'xi-row';
+    const name = document.createElement('div');
+    name.className = 'xi-name';
+    name.textContent = v.name;
+    const info = document.createElement('span');
+    info.className = 'xi-info';
+    info.textContent = v.info;
+    name.append(info);
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.textContent = '▶';
+    play.title = 'Önizle';
+    play.disabled = !v.preview;
+    play.addEventListener('click', () => playPreview(v.preview));
+    const use = document.createElement('button');
+    use.type = 'button';
+    use.textContent = 'Bunu kullan';
+    use.addEventListener('click', () => withBusy(use, async () => {
+      const res = await postJson('/api/xi/use', { owner: v.owner, id: v.id, name: v.name });
+      setVoiceOptions([], res.voiceId, res.voiceName);
+      xiLib.querySelectorAll('.xi-row').forEach((x) => x.classList.remove('sel'));
+      row.classList.add('sel');
+      await checkSetup();
+      settingsMessage(`Jarvis artık "${res.voiceName}" sesiyle konuşacak ✓`, 'ok');
+    }));
+    row.append(name, play, use);
+    xiLib.append(row);
+  }
+  settingsMessage(`${j.voices.length} Türkçe ses bulundu. ▶ ile dinleyin, beğendiğinize "Bunu kullan" deyin.`, 'ok');
+}));
+
+// ---------- Güncelleme ----------
+const updLine = $('upd-line');
+const banner = $('update-banner');
+function showUpdate(st) {
+  if (!st) return;
+  const cur = st.current ? `Sürüm ${st.current}` : 'Sürüm';
+  const text = {
+    checking: 'denetleniyor…',
+    downloading: `yeni sürüm ${st.version} indiriliyor… %${st.progress || 0}`,
+    ready: `yeni sürüm ${st.version} hazır`,
+    none: 'güncel ✓',
+    error: `denetlenemedi (${st.message || 'hata'})`,
+  }[st.state];
+  updLine.textContent = !st.supported ? `${cur} · otomatik güncelleme bu kurulumda kapalı` : `${cur} · ${text || 'hazır'}`;
+  if (st.state === 'ready') {
+    $('update-text').textContent = `Yeni sürüm (${st.version}) indirildi.`;
+    banner.hidden = false;
+  }
+}
+async function pollUpdate() {
+  try { showUpdate(await (await fetch('/api/update')).json()); } catch { /* yok say */ }
+}
+$('upd-check').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  updLine.textContent = 'Denetleniyor…';
+  showUpdate(await postJson('/api/update/check', {}));
+}));
+$('update-apply').addEventListener('click', async () => {
+  $('update-apply').disabled = true;
+  $('update-text').textContent = 'Güncelleniyor; Jarvis birkaç saniye içinde yeniden açılacak…';
+  try { await postJson('/api/update/apply', {}); } catch { /* uygulama kapanıyor */ }
+});
+pollUpdate();
+setInterval(pollUpdate, 60_000);
+
+$('settings-btn').addEventListener('click', openSettings);
+$('set-close').addEventListener('click', closeSettings);
+$('set-save').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  await saveSettings();
+  settingsMessage('Kaydedildi ✓', 'ok');
+}));
+
+$('set-xi-load').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  if (!setXiKey.value.trim() && !/Kayıtlı/.test(setXiKey.placeholder)) throw new Error('Önce ElevenLabs anahtarını yapıştırın.');
+  settingsMessage('Size uygun Türkçe ses aranıyor…');
+  await saveSettings();
+  let auto = null;
+  try { auto = await postJson('/api/xi/auto', {}); } catch (err) { settingsMessage(err.message, 'err'); }
+  const { voices } = await postJson('/api/xi/voices', {});
+  const current = (auto && auto.voiceId) || setVoice.value;
+  setVoiceOptions(voices, current || (voices[0] && voices[0].id), auto && auto.voiceName);
+  settingsMessage(auto && auto.voiceName
+    ? `Ses seçildi: ${auto.voiceName}. "Sesi dene" ile dinleyin; beğenmezseniz "Türkçe ses önerileri"ne bakın.`
+    : voices.length
+    ? `${voices.length} ses bulundu. Birini seçip "Sesi dene"ye, beğenince "Kaydet"e basın.`
+    : 'Hesabınızda ses yok. ElevenLabs\'te bir sese "Add to my voices" deyip tekrar deneyin.', voices.length ? 'ok' : 'err');
+}));
+
+$('set-voice-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  if (!setVoice.value) throw new Error('Önce bir ses seçin.');
+  settingsMessage('Ses hazırlanıyor…');
+  const r = await fetch('/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: 'Merhaba efendim, ben Jarvis. Sesim böyle duyuluyor.', voiceId: setVoice.value }),
+  });
+  if (!r.ok) {
+    const j = await r.json().catch(() => ({}));
+    throw new Error(j.message || 'Ses alınamadı.');
+  }
+  const ctx = engine.ctx || new AudioContext();
+  const buf = await ctx.decodeAudioData(await r.arrayBuffer());
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(ctx.destination);
+  src.start();
+  settingsMessage('Beğendiyseniz "Kaydet"e basın.', 'ok');
+}));
+
+// Uygulama olarak açıldıysa Başlat'a basmadan başla; Claude anahtarı yoksa Ayarlar'ı aç.
+if (IS_APP) {
+  startAssistant(false).then(async () => {
+    const h = await fetch('/api/health').then((r) => r.json()).catch(() => null);
+    if (h && (!h.keysConfigured || !h.keysConfigured.claude)) openSettings();
+  });
+}
+
+// ---------- HUD: saat, tarih, hava, kur (gerçek veriler) ----------
+const hudTime = $('hud-time');
+const hudDate = $('hud-date');
+const hudWeather = $('hud-weather');
+const hudFx = $('hud-fx');
+
+function tickClock() {
+  const now = new Date();
+  hudTime.textContent = now.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  hudDate.textContent = now.toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+function hudLine(target, iconName, text) {
+  target.replaceChildren();
+  if (!text) return;
+  const i = document.createElement('i');
+  i.setAttribute('data-lucide', iconName);
+  i.className = 'sc-icon';
+  target.append(i, document.createTextNode(text));
+  if (window.lucide) { try { window.lucide.createIcons({ icons: window.lucide.icons, root: target }); } catch { /* yok say */ } }
+}
+
+async function refreshHud() {
+  try {
+    const h = await (await fetch('/api/hud')).json();
+    const fmt = (n, d = 1) => Number(n).toLocaleString('tr-TR', { maximumFractionDigits: d });
+    hudLine(hudWeather, (h.hava && h.hava.ikon) || 'cloud', h.hava ? `${h.hava.sehir} ${fmt(h.hava.sicaklik)}° · ${h.hava.durum}` : '');
+    hudLine(hudFx, 'banknote', h.kur && h.kur.usd ? `USD ${fmt(h.kur.usd, 2)} · EUR ${fmt(h.kur.eur, 2)}` : '');
+  } catch { /* veri yoksa boş kalır */ }
+}
+
+tickClock();
+setInterval(tickClock, 1000);
+refreshHud();
+setInterval(refreshHud, 10 * 60_000);

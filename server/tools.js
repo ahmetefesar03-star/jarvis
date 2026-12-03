@@ -1,0 +1,276 @@
+'use strict';
+
+// Jarvis'in bilgisayarda kullanabildiği araçlar.
+// Geri alınamayan işlemler (komut çalıştırma) yalnızca kullanıcı ekranda onaylarsa yapılır.
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn, execFile } = require('child_process');
+const data = require('./data-tools');
+
+const IS_WIN = process.platform === 'win32';
+let APPS_FILE = null; // setAppsFile ile ayarlanır (kullanıcının ayar klasörü)
+const MAX_OUTPUT = 6000;
+const COMMAND_TIMEOUT_MS = 60_000;
+
+const DEFAULT_APPS = {
+  'hesap makinesi': 'calc.exe',
+  'not defteri': 'notepad.exe',
+  'paint': 'mspaint.exe',
+  'dosya gezgini': 'explorer.exe',
+  'görev yöneticisi': 'taskmgr.exe',
+  'ayarlar': 'ms-settings:',
+  'chrome': 'chrome',
+  'edge': 'msedge',
+  'spotify': 'spotify:',
+};
+
+// Uygulama listesi dosyasını ayarlar; yoksa varsayılan listeyle oluşturur.
+function setAppsFile(file) {
+  APPS_FILE = file;
+  try {
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(DEFAULT_APPS, null, 2) + '\n');
+    }
+  } catch { /* yok say */ }
+}
+
+function normalize(name) {
+  return String(name || '').toLocaleLowerCase('tr-TR').replace(/\s+/g, ' ').trim();
+}
+
+// uygulamalar.json her çağrıda okunur; sunucuyu yeniden başlatmadan düzenlenebilir.
+function loadApps() {
+  try {
+    if (!APPS_FILE) throw new Error('liste yok');
+    const raw = JSON.parse(fs.readFileSync(APPS_FILE, 'utf8'));
+    const apps = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (typeof v === 'string' && v.trim()) apps[normalize(k)] = v.trim();
+    }
+    return apps;
+  } catch {
+    return { ...DEFAULT_APPS };
+  }
+}
+
+function launchTrusted(target) {
+  // Yalnızca kullanıcının kendi uygulamalar.json listesinden gelen hedefler için.
+  const opts = { detached: true, stdio: 'ignore', windowsHide: true };
+  let child;
+  if (IS_WIN) {
+    child = spawn('cmd.exe', ['/d', '/s', '/c', `start "" "${target.replace(/"/g, '')}"`], { ...opts, windowsVerbatimArguments: true });
+  } else if (process.platform === 'darwin') {
+    child = spawn('open', [target], opts);
+  } else {
+    child = spawn('xdg-open', [target], opts);
+  }
+  child.on('error', () => {});
+  child.unref();
+}
+
+function openUrl(href) {
+  // Kabuk kullanmadan varsayılan tarayıcıda açar.
+  const opts = { detached: true, stdio: 'ignore', windowsHide: true };
+  const cmd = IS_WIN ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawn(cmd, [href], opts);
+  child.on('error', () => {});
+  child.unref();
+}
+
+function truncate(s) {
+  s = String(s || '');
+  return s.length > MAX_OUTPUT ? s.slice(0, MAX_OUTPUT) + `\n…(${s.length - MAX_OUTPUT} karakter kısaltıldı)` : s;
+}
+
+function runShell(command, signal) {
+  return new Promise((resolve) => {
+    const file = IS_WIN ? 'powershell.exe' : '/bin/sh';
+    const args = IS_WIN
+      ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
+        `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${command}`]
+      : ['-c', command];
+    execFile(file, args, {
+      cwd: os.homedir(),
+      timeout: COMMAND_TIMEOUT_MS,
+      maxBuffer: 2 * 1024 * 1024,
+      windowsHide: true,
+      encoding: 'utf8',
+      signal,
+    }, (err, stdout, stderr) => {
+      const code = err ? (err.killed ? 'zaman aşımı (60 sn)' : err.code ?? 'hata') : 0;
+      resolve(`çıkış kodu: ${code}\n--- çıktı ---\n${truncate(stdout) || '(boş)'}${stderr ? `\n--- hata çıktısı ---\n${truncate(stderr)}` : ''}`);
+    });
+  });
+}
+
+// ---------- Araç tanımları (Claude'a gönderilir) ----------
+function toolDefinitions() {
+  const appNames = Object.keys(loadApps()).join(', ');
+  return [
+    {
+      name: 'get_weather',
+      description: 'Bir şehrin anlık hava durumunu ve 3 günlük tahminini getirir (Open-Meteo). Hava sorularında kendi bilgini değil bunu kullan.',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: { city: { type: 'string', description: 'Şehir adı, ör. İstanbul. Belirtilmezse kullanıcının şehri.' } },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'get_markets',
+      description: 'TCMB döviz satış kurlarını (USD, EUR, GBP) ve son günlerin dolar/euro geçmişini getirir. Kur sorularında kullan.',
+      eager_input_streaming: true,
+      input_schema: { type: 'object', properties: {}, additionalProperties: false },
+    },
+    {
+      name: 'wiki_lookup',
+      description: 'Türkçe Wikipedia\'dan bir kişi, yer, kurum ya da kavramın özetini, fotoğrafını ve koordinatını getirir. "Kimdir, nedir, nerededir" ve nüfus/yükseklik gibi sayısal sorularda kullan.',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: { query: { type: 'string', description: 'Aranacak ad, ör. "Mustafa Kemal Atatürk" veya "Ağrı Dağı"' } },
+        required: ['query'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'get_news',
+      description: 'Türkçe haber kaynaklarından (BBC Türkçe, DW, Euronews, TRT Haber, NTV) son 24 saatin haberlerini getirir; aynı olayı anlatanları birleştirir. Gündem ve haber sorularında kullan.',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: {
+          categories: { type: 'array', items: { type: 'string', enum: ['gundem', 'dunya', 'ekonomi', 'teknoloji', 'spor'] }, description: 'Boşsa hepsi' },
+          exclude_categories: { type: 'array', items: { type: 'string' } },
+          limit: { type: 'integer', description: 'En fazla kaç haber (varsayılan 25)' },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'open_url',
+      description: 'Kullanıcının varsayılan tarayıcısında bir web sayfası açar. Kullanıcı bir siteyi açmanı istediğinde kullan (ör. YouTube, Gmail, bir arama sonucu).',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: { url: { type: 'string', description: 'http:// veya https:// ile başlayan tam adres' } },
+        required: ['url'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'open_app',
+      description: `Kullanıcının bilgisayarında kayıtlı bir uygulamayı açar. Kayıtlı uygulamalar: ${appNames}. Listede olmayan bir uygulama için run_command kullanabilirsin (onay gerekir).`,
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: { name: { type: 'string', description: 'Listedeki uygulama adı' } },
+        required: ['name'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'set_timer',
+      description: 'Belirtilen süre sonra kullanıcıyı sesli olarak uyaran bir zamanlayıcı/hatırlatıcı kurar. Yalnızca Jarvis sayfası açık kaldığı sürece çalışır.',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: {
+          seconds: { type: 'integer', minimum: 1, maximum: 86400, description: 'Kaç saniye sonra' },
+          label: { type: 'string', description: 'Hatırlatılacak şey, kısa' },
+        },
+        required: ['seconds', 'label'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'run_command',
+      description: (IS_WIN ? 'Windows PowerShell' : 'Kabuk') + ' komutu çalıştırır ve çıktısını döndürür: dosya listeleme/okuma/oluşturma/silme, sistem bilgisi, ses düzeyi, program başlatma vb. ' +
+        'Her çalıştırmadan önce kullanıcıya ekranda onay sorulur; reddederse komut çalışmaz. Çalışma klasörü kullanıcının ana klasörüdür. ' +
+        'Daha uygun bir araç varsa onu tercih et. Tek komutla yapılabilecek işleri tek komutta yap.',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: 'Çalıştırılacak komut' },
+          explanation: { type: 'string', description: 'Komutun ne yapacağının kullanıcıya gösterilecek kısa Türkçe açıklaması' },
+        },
+        required: ['command', 'explanation'],
+        additionalProperties: false,
+      },
+    },
+  ];
+}
+
+// ---------- Araç çalıştırma ----------
+// ctx: { emit(event), confirm({title, detail}) -> Promise<boolean>, signal }
+async function runData(fn, ctx, label) {
+  ctx.emit({ t: 'status', v: label });
+  try {
+    const res = await fn();
+    const json = JSON.stringify(res);
+    if (ctx.evidence) ctx.evidence.text += '\n' + json;
+    return res && res.hata ? { error: res.hata } : { result: json };
+  } catch (err) {
+    return { error: `Veri kaynağına ulaşılamadı (${err.message || 'hata'}). Kullanıcıya bunu dürüstçe söyle, rakam uydurma.` };
+  }
+}
+
+async function runTool(name, input, ctx) {
+  const inp = input && typeof input === 'object' ? input : {};
+  switch (name) {
+    case 'get_weather':
+      return runData(() => data.getWeather(String(inp.city || '').trim() || ctx.homeCity || 'İstanbul'), ctx, '🌦️ Hava durumuna bakılıyor…');
+    case 'get_markets':
+      return runData(() => data.getMarkets(), ctx, '💱 Kurlara bakılıyor…');
+    case 'wiki_lookup':
+      return runData(async () => {
+        const w = await data.wikiLookup(inp.query);
+        if (w && !w.hata && ctx.evidence) ctx.evidence.wiki.set(w.baslik.toLocaleLowerCase('tr-TR'), w);
+        return w;
+      }, ctx, '📚 Wikipedia\'ya bakılıyor…');
+    case 'get_news':
+      return runData(() => data.getNews({ categories: inp.categories, exclude: inp.exclude_categories, limit: inp.limit }), ctx, '📰 Haber kaynakları taranıyor…');
+    case 'open_url': {
+      let u;
+      try { u = new URL(String(inp.url || '')); } catch { return { error: 'Geçersiz adres.' }; }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return { error: 'Yalnızca http/https adresleri açılabilir.' };
+      ctx.emit({ t: 'status', v: `🌐 Açılıyor: ${u.hostname}` });
+      openUrl(u.href);
+      return { result: `${u.href} tarayıcıda açıldı.` };
+    }
+    case 'open_app': {
+      const apps = loadApps();
+      const key = normalize(inp.name);
+      const target = apps[key];
+      if (!target) return { error: `Kayıtlı değil: "${inp.name}". Kayıtlı uygulamalar: ${Object.keys(apps).join(', ')}.` };
+      ctx.emit({ t: 'status', v: `💻 Açılıyor: ${key}` });
+      launchTrusted(target);
+      return { result: `${key} açıldı.` };
+    }
+    case 'set_timer': {
+      const seconds = Number(inp.seconds);
+      const label = String(inp.label || '').trim().slice(0, 200) || 'Zamanlayıcı';
+      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 86400) return { error: 'Süre 1 saniye ile 24 saat arasında olmalı.' };
+      ctx.emit({ t: 'timer', seconds, label });
+      return { result: `Zamanlayıcı kuruldu: ${seconds} saniye sonra "${label}".` };
+    }
+    case 'run_command': {
+      const command = String(inp.command || '').trim();
+      const explanation = String(inp.explanation || '').trim().slice(0, 300) || 'Komut çalıştırılacak';
+      if (!command || command.length > 4000) return { error: 'Komut boş veya çok uzun.' };
+      const ok = await ctx.confirm({ title: explanation, detail: command });
+      if (!ok) return { result: 'Kullanıcı bu komutu ONAYLAMADI; komut çalıştırılmadı. Kullanıcıya sor veya başka yol öner.' };
+      ctx.emit({ t: 'status', v: '⚙️ Komut çalışıyor…' });
+      return { result: await runShell(command, ctx.signal) };
+    }
+    default:
+      return { error: `Bilinmeyen araç: ${name}` };
+  }
+}
+
+module.exports = { toolDefinitions, runTool, setAppsFile, DEFAULT_APPS };

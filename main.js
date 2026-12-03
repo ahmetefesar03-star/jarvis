@@ -1,0 +1,115 @@
+'use strict';
+
+// JARVIS masaüstü uygulaması (Electron ana süreci).
+// Sunucu uygulamanın içinde çalışır; ayrı Node.js kurulumu veya tarayıcı gerekmez.
+
+const { app, BrowserWindow, Menu, session, shell, safeStorage } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  let win = null;
+
+  app.on('second-instance', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
+
+  app.whenReady().then(async () => {
+    const { createStore } = require('./server/config');
+    const { startServer } = require('./server/server');
+    const userData = app.getPath('userData');
+    const store = createStore(path.join(userData, 'ayarlar.json'), safeStorage);
+    const { Updater } = require('./updater');
+    const updater = new Updater({
+      repo: require('./package.json').jarvisUpdateRepo || '',
+      currentVersion: app.getVersion(),
+      installDir: installDirectory(),
+      onQuit: () => setTimeout(() => app.quit(), 200),
+    });
+    const { origin } = await startServer({
+      store,
+      appsFile: path.join(userData, 'uygulamalar.json'),
+      cacheDir: path.join(userData, 'ses-onbellek'),
+      updater,
+    });
+    // Açılıştan biraz sonra ve 6 saatte bir yeni sürüm var mı bak.
+    setTimeout(() => updater.check(), 8000);
+    setInterval(() => updater.check(), 6 * 3600_000);
+    console.log(`JARVIS hazır: ${origin}`);
+
+    // Mikrofon izni yalnızca Jarvis'in kendi sayfasına verilir.
+    const ses = session.defaultSession;
+    ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+      callback(permission === 'media' && String(details.requestingUrl || '').startsWith(origin));
+    });
+    ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => permission === 'media' && requestingOrigin === origin);
+
+    Menu.setApplicationMenu(null);
+    win = new BrowserWindow({
+      width: 980,
+      height: 780,
+      minWidth: 420,
+      minHeight: 560,
+      title: 'JARVIS',
+      backgroundColor: '#05070d',
+      icon: path.join(__dirname, 'build', 'jarvis.ico'),
+      autoHideMenuBar: true,
+      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+    });
+    // Dış bağlantılar (ör. ElevenLabs anahtar sayfası) varsayılan tarayıcıda açılır.
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https:\/\//.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    win.webContents.on('will-navigate', (e, url) => {
+      if (!url.startsWith(origin)) e.preventDefault();
+    });
+    win.on('closed', () => { win = null; });
+    win.loadURL(origin + '/');
+
+    installOnce().catch((err) => console.error('Kısayol oluşturulamadı:', err));
+  });
+
+  app.on('window-all-closed', () => app.quit());
+}
+
+// İlk açılışta: kendini kalıcı klasöre kopyala, masaüstü ve Başlat menüsü kısayolu oluştur.
+// (İndirilen dosya sonra silinebilir.)
+async function installOnce() {
+  if (process.platform !== 'win32') return;
+  const current = process.env.PORTABLE_EXECUTABLE_FILE; // taşınabilir sürümde gerçek .exe yolu
+  if (!current) return;
+
+  const installDir = installDirectory();
+  const installed = path.join(installDir, 'JARVIS.exe');
+  if (path.resolve(current).toLowerCase() !== path.resolve(installed).toLowerCase()) {
+    await fs.promises.mkdir(installDir, { recursive: true });
+    await fs.promises.copyFile(current, installed); // güncel sürümle değiştir
+  }
+
+  const link = {
+    target: installed,
+    cwd: installDir,
+    icon: installed,
+    iconIndex: 0,
+    description: 'Jarvis sesli asistan',
+    appUserModelId: 'com.jarvis.asistan',
+  };
+  const places = [
+    path.join(app.getPath('desktop'), 'JARVIS.lnk'),
+    path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'JARVIS.lnk'),
+  ];
+  for (const p of places) {
+    try { shell.writeShortcutLink(p, fs.existsSync(p) ? 'replace' : 'create', link); } catch { /* yok say */ }
+  }
+}
+
+function installDirectory() {
+  return path.join(process.env.LOCALAPPDATA || app.getPath('userData'), 'JARVIS');
+}

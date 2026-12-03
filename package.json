@@ -1,0 +1,51 @@
+{
+  "name": "jarvis",
+  "productName": "JARVIS",
+  "version": "2.3.0",
+  "description": "Türkçe sesli kişisel asistan",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable --x64"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.15.0",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "electron": "45.6.0",
+    "electron-builder": "26.18.0",
+    "lucide": "^1.87.0"
+  },
+  "build": {
+    "appId": "com.jarvis.asistan",
+    "productName": "JARVIS",
+    "files": [
+      "main.js",
+      "server/**",
+      "public/**",
+      "build/jarvis.ico",
+      "package.json"
+    ],
+    "win": {
+      "target": "portable",
+      "icon": "build/jarvis.ico",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "JARVIS.exe"
+    },
+    "compression": "maximum",
+    "electronLanguages": [
+      "tr",
+      "en-US"
+    ],
+    "publish": null
+  },
+  "jarvisUpdateRepo": "ahmetefesar03-star/jarvis",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ahmetefesar03-star/jarvis.git"
+  }
+}

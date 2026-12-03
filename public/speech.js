@@ -1,0 +1,455 @@
+// Konuşma tanıma (Web Speech API) ve seslendirme (speechSynthesis).
+
+const RECOGNITION_ERRORS = {
+  'not-allowed': 'Konuşma tanıma izni verilmedi. Adres çubuğundaki kilit simgesinden mikrofona izin verin.',
+  'service-not-allowed': 'Bu tarayıcıda konuşma tanıma kullanılamıyor. Chrome veya Edge deneyin.',
+  'network': 'Konuşma tanıma için internet bağlantısı gerekiyor.',
+  'audio-capture': 'Mikrofon bulunamadı.',
+  'language-not-supported': 'Bu tarayıcı Türkçe konuşma tanımayı desteklemiyor.',
+};
+
+export function recognitionErrorMessage(code, message) {
+  if (code === 'cloud' && message) return message;
+  return RECOGNITION_ERRORS[code] || `Konuşma tanıma hatası (${code}).`;
+}
+
+// Bağımsız uygulamada (Electron) tarayıcının konuşma tanıması çalışmaz.
+// Bu sınıf mikrofonu kaydeder, sustuğunuzu ses seviyesinden anlar ve kaydı
+// ElevenLabs'e (sunucu üzerinden) yazıya çevirtir.
+export class CloudRecognizer {
+  constructor(engine) {
+    this.engine = engine;
+    this.enabled = false; // ElevenLabs anahtarı varsa true
+    this.active = null;
+  }
+
+  get supported() {
+    return this.enabled && typeof MediaRecorder !== 'undefined';
+  }
+
+  listen(onInterim) {
+    return new Promise((resolve, reject) => {
+      const stream = this.engine.stream;
+      if (!stream) return reject(Object.assign(new Error('mic'), { code: 'audio-capture' }));
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
+      let rec;
+      try {
+        rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      } catch (err) {
+        return reject(Object.assign(err, { code: 'audio-capture' }));
+      }
+
+      const chunks = [];
+      const t0 = performance.now();
+      let heard = false;
+      let aborted = false;
+      let finished = false;
+      let base = 1;        // ortam gürültüsü (en düşük seviye)
+      let above = 0;
+      let silentMs = 0;
+      let timer = 0;
+
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearInterval(timer);
+        try { if (rec.state !== 'inactive') rec.stop(); } catch { /* yok say */ }
+      };
+
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      rec.onstop = async () => {
+        this.active = null;
+        if (aborted || !heard) return resolve('');
+        if (onInterim) onInterim('Anlaşılıyor…');
+        try {
+          const type = (rec.mimeType || 'audio/webm').split(';')[0];
+          const r = await fetch('/api/stt', { method: 'POST', headers: { 'Content-Type': type }, body: new Blob(chunks, { type }) });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) return reject(Object.assign(new Error(j.message || 'stt'), { code: 'cloud', message: j.message }));
+          resolve(typeof j.text === 'string' ? j.text.trim() : '');
+        } catch {
+          reject(Object.assign(new Error('stt'), { code: 'cloud', message: 'Konuşma tanımaya ulaşılamadı.' }));
+        }
+      };
+
+      timer = setInterval(() => {
+        const lv = this.engine.getLevel();
+        const elapsed = performance.now() - t0;
+        base = Math.min(base, lv);
+        if (elapsed < 300) return;
+        const th = Math.max(0.35, base + 0.2);
+        if (!heard) {
+          if (lv > th) {
+            if (++above >= 3) { heard = true; if (onInterim) onInterim('🎙️ …'); }
+          } else above = 0;
+          if (elapsed > 7000) finish();           // hiç konuşulmadı
+        } else if (lv < th - 0.05) {
+          silentMs += 50;
+          if (silentMs >= 1300) finish();         // sustu
+        } else silentMs = 0;
+        if (elapsed > 20000) finish();            // en fazla 20 sn
+      }, 50);
+
+      this.active = { stop: finish, abort: () => { aborted = true; finish(); } };
+      rec.start(250);
+      if (onInterim) onInterim('…');
+    });
+  }
+
+  stop() { if (this.active) this.active.stop(); }
+  abort() { if (this.active) this.active.abort(); }
+}
+
+export class Recognizer {
+  constructor() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    this.supported = Boolean(SR);
+    this.active = false;
+    if (!SR) return;
+    this.rec = new SR();
+    this.rec.lang = 'tr-TR';
+    this.rec.interimResults = true;
+    this.rec.continuous = false; // sustuğunuzda kendiliğinden biter
+    this.rec.maxAlternatives = 1;
+  }
+
+  // Söylenen cümleyi döndürür; hiç konuşulmadıysa ''.
+  listen(onInterim) {
+    return new Promise((resolve, reject) => {
+      if (!this.supported) return reject(Object.assign(new Error('unsupported'), { code: 'service-not-allowed' }));
+      let finalText = '';
+      let settled = false;
+      const r = this.rec;
+
+      r.onresult = (e) => {
+        let interim = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const res = e.results[i];
+          if (res.isFinal) finalText += res[0].transcript;
+          else interim += res[0].transcript;
+        }
+        if (onInterim) onInterim((finalText + interim).trim());
+      };
+      r.onerror = (e) => {
+        if (settled || e.error === 'no-speech' || e.error === 'aborted') return;
+        settled = true;
+        reject(Object.assign(new Error(e.error), { code: e.error }));
+      };
+      r.onend = () => {
+        this.active = false;
+        if (!settled) {
+          settled = true;
+          resolve(finalText.trim());
+        }
+      };
+
+      try {
+        r.start();
+        this.active = true;
+      } catch (err) {
+        settled = true;
+        reject(Object.assign(err, { code: err.name }));
+      }
+    });
+  }
+
+  // Şimdiye kadar duyulanı göndererek bitirir.
+  stop() {
+    if (this.active) try { this.rec.stop(); } catch { /* yok say */ }
+  }
+
+  // Duyulanı atarak iptal eder.
+  abort() {
+    if (this.active) try { this.rec.abort(); } catch { /* yok say */ }
+  }
+}
+
+// Akış halinde gelen metni cümle cümle seslendirir.
+export class Speaker {
+  constructor() {
+    this.supported = 'speechSynthesis' in window;
+    this.voice = null;
+    this.pending = 0;
+    this.speaking = false;
+    this.buffer = '';
+    this.ended = true;
+    this.onStart = null;
+    this.onIdle = null;   // cevap sürerken okunacak cümle kalmadığında
+    this.onError = null;  // ElevenLabs hatası (tarayıcı sesine geçilir)
+    this._resolveDone = null;
+    // ElevenLabs modu
+    this.xi = false;
+    this.ctx = null;
+    this.analyser = null;
+    this.queue = [];
+    this.current = null;
+    this.gen = 0;
+    this.abortCtl = new AbortController();
+    this.marks = [];      // bir sonraki cümle okunmaya başlayınca çalışacak işler (sahne görselleri)
+    this.prevText = '';   // ElevenLabs'e tonlama bağlamı olarak verilen önceki cümle
+    if (this.supported) {
+      this._pickVoice();
+      speechSynthesis.addEventListener('voiceschanged', () => this._pickVoice());
+    }
+  }
+
+  // fn, sıradaki cümle okunmaya başladığı an çalışır (o cümleye ait görseli göstermek için).
+  mark(fn) {
+    this.marks.push(fn);
+  }
+
+  // ElevenLabs sesini etkinleştirir; ses, verilen AudioContext üzerinden çalınır.
+  useElevenLabs(ctx) {
+    this.xi = true;
+    if (this.ctx === ctx && this.analyser) return;
+    this.ctx = ctx;
+    this.analyser = ctx.createAnalyser();
+    this.analyser.fftSize = 512;
+    this.levelBuf = new Float32Array(this.analyser.fftSize);
+    this.analyser.connect(ctx.destination);
+  }
+
+  disableElevenLabs() {
+    this.xi = false;
+  }
+
+  get usingElevenLabs() {
+    return this.xi;
+  }
+
+  // Çalan ElevenLabs sesinin seviyesi (0..1); çalmıyorsa null.
+  getLevel() {
+    if (!this.xi || !this.current || !this.current.src) return null;
+    this.analyser.getFloatTimeDomainData(this.levelBuf);
+    let sum = 0;
+    for (let i = 0; i < this.levelBuf.length; i++) sum += this.levelBuf[i] * this.levelBuf[i];
+    const db = 20 * Math.log10(Math.sqrt(sum / this.levelBuf.length) + 1e-9);
+    return Math.max(0, Math.min(1, (db + 50) / 40));
+  }
+
+  get hasTurkishVoice() {
+    return Boolean(this.voice);
+  }
+
+  _pickVoice() {
+    const voices = speechSynthesis.getVoices().filter((v) => /^tr([-_]|$)/i.test(v.lang));
+    const score = (v) => (/natural|online|neural/i.test(v.name) ? 2 : 0) + (v.localService ? 0 : 1);
+    voices.sort((a, b) => score(b) - score(a));
+    this.voice = voices[0] || null;
+  }
+
+  // Kuyruğu beklemeden kısa bir duyuru okur (zamanlayıcı vb.).
+  announce(text) {
+    if (this.xi) {
+      fetchTts(text).then((ab) => this.ctx.decodeAudioData(ab)).then((buf) => {
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(this.ctx.destination);
+        src.start();
+      }).catch(() => this._announceBrowser(text));
+      return;
+    }
+    this._announceBrowser(text);
+  }
+
+  _announceBrowser(text) {
+    if (!this.supported) return;
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'tr-TR';
+      if (this.voice) u.voice = this.voice;
+      speechSynthesis.speak(u);
+    } catch { /* yok say */ }
+  }
+
+  // Tarayıcının seslendirmeye izin vermesi için kullanıcı tıklamasıyla bir kez çağrılır.
+  unlock() {
+    if (!this.supported) return;
+    const u = new SpeechSynthesisUtterance(' ');
+    u.volume = 0;
+    speechSynthesis.speak(u);
+  }
+
+  // Yeni bir cevap başlatır; tüm cümleler okununca çözülen bir Promise döner.
+  begin() {
+    this.cancel();
+    this.buffer = '';
+    this.ended = false;
+    return new Promise((resolve) => { this._resolveDone = resolve; });
+  }
+
+  push(text) {
+    this.buffer += text;
+    for (;;) {
+      const m = this.buffer.match(/[.!?…]+["'”’)\]]*\s+|\n+/);
+      let cut = -1;
+      if (m) cut = m.index + m[0].length;
+      else if (this.buffer.length > 220) {
+        // Noktalama yoksa uzun parçayı virgül/boşluktan böl.
+        const i = Math.max(this.buffer.lastIndexOf(', ', 220), this.buffer.lastIndexOf(' ', 220));
+        if (i > 40) cut = i + 1;
+      }
+      if (cut < 0) break;
+      this._speak(this.buffer.slice(0, cut));
+      this.buffer = this.buffer.slice(cut);
+    }
+  }
+
+  end() {
+    if (this.buffer.trim()) this._speak(this.buffer);
+    fireAll(this.marks.splice(0)); // ardından cümle gelmeyen görseller
+    this.buffer = '';
+    this.ended = true;
+    this._checkDone();
+  }
+
+  cancel() {
+    this.gen++;
+    this.abortCtl.abort();
+    this.abortCtl = new AbortController();
+    if (this.current && this.current.src) { try { this.current.src.stop(); } catch { /* yok say */ } }
+    this.current = null;
+    this.queue = [];
+    this.marks = [];
+    this.prevText = '';
+    if (this.supported) speechSynthesis.cancel();
+    this.pending = 0;
+    this.speaking = false;
+    this.buffer = '';
+    this.ended = true;
+    this._checkDone();
+  }
+
+  _checkDone() {
+    if (this.pending === 0 && !this.ended && this.onIdle) this.onIdle();
+    if (this.ended && this.pending === 0 && this._resolveDone) {
+      const r = this._resolveDone;
+      this._resolveDone = null;
+      r();
+    }
+  }
+
+  _speak(raw) {
+    const text = raw.replace(/[*_#`>|~]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!/[\p{L}\p{N}]/u.test(text)) return;
+    const marks = this.marks.splice(0);
+    if (this.xi) return this._speakXi(text, marks);
+    this._speakBrowser(text, marks);
+  }
+
+  // ---------- ElevenLabs: cümleler hemen indirilmeye başlar, sırayla çalınır ----------
+  _speakXi(text, marks = []) {
+    this.pending++;
+    const prev = this.prevText;
+    this.prevText = text;
+    const item = { text, marks, data: fetchTts(text, this.abortCtl.signal, prev), src: null };
+    item.data.catch(() => {}); // hata, sırası gelince ele alınır
+    this.queue.push(item);
+    if (!this.current) this._playNext();
+  }
+
+  async _playNext() {
+    const item = this.queue.shift();
+    if (!item) return;
+    const gen = this.gen;
+    this.current = item;
+    let buf;
+    try {
+      const ab = await item.data;
+      if (gen !== this.gen) return;
+      buf = await this.ctx.decodeAudioData(ab);
+    } catch (err) {
+      if (gen !== this.gen) return;
+      // ElevenLabs çalışmadı: bu ve kalan cümleleri tarayıcı sesiyle oku.
+      this.xi = false;
+      if (this.onError) this.onError(err.message || 'Bilinmeyen hata');
+      const rest = [item, ...this.queue];
+      this.queue = [];
+      this.current = null;
+      this.pending = Math.max(0, this.pending - rest.length);
+      for (const r of rest) this._speakBrowser(r.text, r.marks);
+      this._checkDone();
+      return;
+    }
+    if (gen !== this.gen) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.analyser);
+    item.src = src;
+    src.onended = () => {
+      if (gen !== this.gen) return;
+      this.current = null;
+      this.pending = Math.max(0, this.pending - 1);
+      if (this.pending === 0) this.speaking = false;
+      this._checkDone();
+      this._playNext();
+    };
+    this.speaking = true;
+    if (this.onStart) this.onStart();
+    fireAll(item.marks);
+    src.start();
+  }
+
+  // ---------- Tarayıcı sesi ----------
+  _speakBrowser(text, marks = []) {
+    if (!this.supported) { fireAll(marks); return; }
+
+    let u;
+    try {
+      u = new SpeechSynthesisUtterance(text);
+      u.lang = 'tr-TR';
+      u.rate = 1.05;
+      if (this.voice) u.voice = this.voice;
+    } catch (err) {
+      console.warn('Seslendirme ayarlanamadı:', err);
+      if (!u) { fireAll(marks); return; }
+    }
+    this.pending++;
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      fireAll(marks.splice(0)); // okunmadan biten cümlenin görseli de gösterilsin
+      clearTimeout(watchdog);
+      this.pending = Math.max(0, this.pending - 1);
+      if (this.pending === 0) this.speaking = false;
+      this._checkDone();
+    };
+    // Bazı tarayıcılarda onend hiç gelmeyebilir; takılmamak için cömert bir üst süre.
+    const watchdog = setTimeout(finish, 4000 + text.length * 120 + this.pending * 2000);
+
+    u.onstart = () => {
+      this.speaking = true;
+      if (this.onStart) this.onStart();
+      fireAll(marks.splice(0));
+    };
+    u.onend = finish;
+    u.onerror = finish;
+    try {
+      speechSynthesis.speak(u);
+    } catch (err) {
+      console.warn('Seslendirme başarısız:', err);
+      finish();
+    }
+  }
+}
+
+function fireAll(fns) {
+  for (const f of fns) { try { f(); } catch (err) { console.warn(err); } }
+}
+
+async function fetchTts(text, signal, previousText = '') {
+  const r = await fetch('/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, previousText }),
+    signal,
+  });
+  if (!r.ok) {
+    let msg = `Ses alınamadı (${r.status}).`;
+    try { msg = (await r.json()).message || msg; } catch { /* yok say */ }
+    throw new Error(msg);
+  }
+  return r.arrayBuffer();
+}
