@@ -11,7 +11,7 @@ const express = require('express');
 const AnthropicModule = require('@anthropic-ai/sdk');
 const fs = require('fs');
 const { toolDefinitions, runTool, setAppsFile } = require('./tools');
-const { createSceneFilter } = require('./scenes');
+const { createSceneFilter, CITIES } = require('./scenes');
 const data = require('./data-tools');
 
 const Anthropic = AnthropicModule.default || AnthropicModule;
@@ -167,9 +167,26 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
   app.get('/api/hud', async (req, res) => {
     const [w, m] = await Promise.allSettled([data.getWeather(cfg('homeCity')), data.getMarkets()]);
     const hava = w.status === 'fulfilled' && w.value && !w.value.hata ? w.value : null;
-    const kur = m.status === 'fulfilled' && m.value && m.value.kurlar ? m.value : null;
+    const kur = m.status === 'fulfilled' && m.value && m.value.kurlar && m.value.kurlar.USD ? m.value : null;
     const today = hava && hava.gunler && hava.gunler[0];
+    // Neden alınamadığını kullanıcıya göster (ör. "bağlantı reddedildi", "HTTP 403").
+    const why = (r, fallback) => {
+      if (r.status === 'fulfilled') return r.value && r.value.hata ? r.value.hata : fallback;
+      const e = r.reason || {};
+      const code = e.cause && (e.cause.code || e.cause.message);
+      if (e.name === 'AbortError') return 'zaman aşımı';
+      return [e.message, code].filter(Boolean).join(' · ').slice(0, 120) || 'bilinmeyen hata';
+    };
+    if (!hava) console.error('Hava alınamadı:', why(w, 'veri yok'));
+    if (!kur) console.error('Kur alınamadı:', why(m, 'veri yok'));
+    const city = cfg('homeCity');
+    const fromTable = CITIES[String(city || '').toLocaleLowerCase('tr-TR').trim()];
     res.json({
+      havaHata: hava ? null : why(w, 'veri yok'),
+      kurHata: kur ? null : why(m, 'veri yok'),
+      harita: hava && hava.koordinat
+        ? { sehir: hava.sehir, lat: hava.koordinat.lat, lon: hava.koordinat.lon }
+        : fromTable ? { sehir: city, lat: fromTable[0], lon: fromTable[1] } : null,
       hava: hava ? {
         sehir: hava.sehir,
         koordinat: hava.koordinat,
@@ -192,10 +209,31 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     });
   });
 
+  // Açık uygulamalar (pencere başlığı olan programlar); 15 sn'de bir yenilenir. Yalnızca Windows.
+  const openApps = { list: [], at: 0, busy: false };
+  function refreshOpenApps() {
+    if (process.platform !== 'win32' || openApps.busy || Date.now() - openApps.at < 15_000) return;
+    openApps.busy = true;
+    const ps = "Get-Process | Where-Object { $_.MainWindowTitle } | Sort-Object CPU -Descending | Select-Object -First 8 ProcessName, MainWindowTitle | ConvertTo-Json -Compress";
+    require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${ps}`],
+      { windowsHide: true, timeout: 8000, encoding: 'utf8' }, (err, out) => {
+        openApps.busy = false;
+        openApps.at = Date.now();
+        if (err) return;
+        try {
+          let arr = JSON.parse(out || '[]');
+          if (!Array.isArray(arr)) arr = [arr];
+          openApps.list = arr.filter((a) => a && a.ProcessName && a.ProcessName !== 'JARVIS')
+            .map((a) => ({ ad: String(a.ProcessName).slice(0, 30), baslik: String(a.MainWindowTitle || '').slice(0, 60) }));
+        } catch { /* yok say */ }
+      });
+  }
+
   // Sistem göstergesi: işlemci, bellek ve disk doluluğu.
   let lastCpu = os.cpus();
   const diskRoot = process.platform === 'win32' ? `${process.env.SystemDrive || 'C:'}\\` : '/';
   app.get('/api/system', (req, res) => {
+    refreshOpenApps();
     const now = os.cpus();
     let idle = 0;
     let total = 0;
@@ -213,6 +251,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       disk = Math.round((1 - st.bavail / st.blocks) * 100);
     } catch { /* desteklenmiyor */ }
     res.json({
+      apps: openApps.list,
       cpu: total > 0 ? Math.round((1 - idle / total) * 100) : 0,
       ram: Math.round((1 - os.freemem() / os.totalmem()) * 100),
       disk,

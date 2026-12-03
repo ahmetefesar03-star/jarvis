@@ -53,8 +53,9 @@ body[data-state="konusuyor"] .state { color: var(--warm); }
 .top-time { color: #e8f1f4; font-weight: 700; letter-spacing: 0.15em; font-size: 0.85rem; }
 
 /* ---------- Kenar sütunlar ---------- */
-.col { position: fixed; top: 84px; bottom: 96px; z-index: 4; overflow-y: auto; scrollbar-width: none; }
-.col::-webkit-scrollbar { display: none; }
+.col { position: fixed; top: 84px; bottom: 96px; z-index: 4; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--dim) transparent; padding-right: 6px; }
+.col::-webkit-scrollbar { width: 4px; }
+.col::-webkit-scrollbar-thumb { background: var(--dim); border-radius: 2px; }
 .col-left { left: 28px; width: var(--col-w); }
 .col-right { right: 28px; width: var(--col-r); }
 .col > .blk + .lbl { margin-top: 8px; }
@@ -294,4 +295,35 @@ body[data-state="dinliyor"] .mic-btn { color: var(--accent); text-shadow: 0 0 10
 @media (prefers-reduced-motion: reduce) {
   .scene.show, .sc-row, .sc-list li, .sc-pin, .sc-icon-big { animation: none; }
   .sc-pulse, .home-map .pulse { animation: none; opacity: 0.6; }
+}
+
+/* ---------- Açık uygulamalar ve veri hataları ---------- */
+.apps { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 5px; font: 0.68rem var(--mono); letter-spacing: 0.06em; }
+.apps li { display: flex; flex-direction: column; color: #8ea4ab; min-width: 0; }
+.apps li span { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.data-error { margin-top: 6px; font: 0.66rem var(--mono); letter-spacing: 0.08em; color: #8c7d58; line-height: 1.5; }
+.data-error[hidden], #apps-block[hidden] { display: none; }
+
+/* ---------- Kısa ekranlar (dizüstü, ölçekli ekran) ---------- */
+@media (max-height: 860px) {
+  .topbar { height: 52px; }
+  .col { top: 64px; bottom: 84px; }
+  .blk-clock { width: 84px; height: 84px; }
+  .ring-text { font-size: 1.05rem; }
+  .blk-sys { margin: 16px 0 4px; }
+  .mini-ring { width: 58px; height: 58px; }
+  .blk-timer { width: 96px; height: 96px; margin-top: 16px; }
+  .ring-text-timer span { font-size: 0.95rem; }
+  .fx, .mapbox { margin-top: 16px; }
+  .w-temp { font-size: 1.6rem; }
+  .bottombar { height: 72px; }
+  .actions { bottom: 16px; }
+  .captions { bottom: 84px; }
+}
+@media (max-height: 700px) {
+  .col .hint-sub { display: none; }
+  .presets button, .wide-btn { padding: 6px 0; }
+  .blk-clock { width: 68px; height: 68px; }
+  .ring-text { font-size: 0.9rem; }
+  .blk-timer { width: 84px; height: 84px; }
 }

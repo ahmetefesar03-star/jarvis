@@ -55,6 +55,7 @@ if (!app.requestSingleInstanceLock()) {
     win = new BrowserWindow({
       width: 1320,
       height: 840,
+      show: false,
       minWidth: 420,
       minHeight: 560,
       title: 'JARVIS',
@@ -71,6 +72,8 @@ if (!app.requestSingleInstanceLock()) {
     win.webContents.on('will-navigate', (e, url) => {
       if (!url.startsWith(origin)) e.preventDefault();
     });
+    // Ekran ne olursa olsun pencere tam görünsün: büyütülmüş açılır.
+    win.once('ready-to-show', () => { win.maximize(); win.show(); });
     win.on('closed', () => { win = null; });
     win.loadURL(origin + '/');
 

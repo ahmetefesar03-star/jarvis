@@ -167,7 +167,10 @@ function renderTimers() {
     timerArc.style.strokeDashoffset = String(RING_LEN);
   }
 }
-setInterval(() => { if (timers.size || stopwatch) renderTimers(); }, 500);
+setInterval(() => {
+  if (timers.size || stopwatch) renderTimers();
+  if (stopwatch) $('stopwatch-btn').textContent = `⏹ DURDUR · ${mmss((Date.now() - stopwatch.start) / 1000)}`;
+}, 500);
 
 document.querySelectorAll('.presets button').forEach((b) => {
   b.addEventListener('click', () => {
@@ -176,8 +179,15 @@ document.querySelectorAll('.presets button').forEach((b) => {
   });
 });
 $('stopwatch-btn').addEventListener('click', () => {
-  stopwatch = stopwatch ? null : { start: Date.now() };
-  $('stopwatch-btn').textContent = stopwatch ? '⏹ KRONOMETREYİ DURDUR' : '⏱ KRONOMETRE';
+  if (stopwatch) {
+    const el = (Date.now() - stopwatch.start) / 1000;
+    stopwatch = null;
+    showNotice(`⏱ Kronometre durdu: ${mmss(el)}`);
+    $('stopwatch-btn').textContent = '⏱ KRONOMETRE';
+  } else {
+    stopwatch = { start: Date.now() };
+    $('stopwatch-btn').textContent = '⏹ DURDUR · 00:00';
+  }
   renderTimers();
 });
 
@@ -811,6 +821,16 @@ async function refreshSystem() {
     sysArc.style.strokeDashoffset = String(SYS_LEN * (1 - st.cpu / 100));
     $('sys-ram').textContent = `%${st.ram}`;
     $('sys-disk').textContent = st.disk === null ? '–' : `%${st.disk} dolu`;
+    const apps = Array.isArray(st.apps) ? st.apps : [];
+    $('apps-block').hidden = apps.length === 0;
+    $('sys-apps').replaceChildren(...apps.slice(0, 6).map((a) => {
+      const li = document.createElement('li');
+      li.textContent = a.ad;
+      const t = document.createElement('span');
+      t.textContent = a.baslik;
+      li.append(t);
+      return li;
+    }));
   } catch { /* yok say */ }
 }
 
@@ -865,11 +885,21 @@ async function refreshHud() {
     const icon = $('w-icon');
     icon.setAttribute('data-lucide', w.ikon || 'cloud');
     if (window.lucide) { try { window.lucide.createIcons({ icons: window.lucide.icons, root: icon.parentElement }); } catch { /* yok say */ } }
-    if (w.koordinat) {
-      drawHomeMap($('home-map'), w.koordinat.lat, w.koordinat.lon, w.sehir);
-      $('map-coord').textContent = `${w.koordinat.lat.toFixed(3)}° ${w.koordinat.lon.toFixed(3)}°`;
-      $('map-label').textContent = `${w.sehir} · Türkiye`;
-    }
+  }
+  const errW = $('w-error');
+  errW.hidden = !h.havaHata;
+  errW.textContent = h.havaHata ? `Hava alınamadı: ${h.havaHata}` : '';
+  const errF = $('fx-error');
+  errF.hidden = !h.kurHata;
+  errF.textContent = h.kurHata ? `Kur alınamadı: ${h.kurHata}` : '';
+  const m = h.harita;
+  if (m) {
+    drawHomeMap($('home-map'), m.lat, m.lon, m.sehir);
+    $('map-coord').textContent = `${Number(m.lat).toFixed(3)}° ${Number(m.lon).toFixed(3)}°`;
+    $('map-label').textContent = `${m.sehir} · Türkiye`;
+  } else if (!$('home-map').childElementCount) {
+    drawHomeMap($('home-map'), 0, 0, '');
+    $('map-label').textContent = 'Şehrinizi Ayarlar\'dan girin';
   }
   const k = h.kur;
   if (k) {
@@ -894,7 +924,14 @@ setInterval(tickClock, 1000);
 refreshSystem();
 setInterval(refreshSystem, 4000);
 refreshHud();
-setInterval(refreshHud, 10 * 60_000);
+let hudTimer = 0;
+async function hudLoop() {
+  await refreshHud();
+  const failing = !$('w-error').hidden || !$('fx-error').hidden;
+  hudTimer = setTimeout(hudLoop, failing ? 60_000 : 10 * 60_000);
+}
+clearTimeout(hudTimer);
+hudTimer = setTimeout(hudLoop, 60_000);
 setInterval(async () => {
   try { updateIndicators(await (await fetch('/api/health')).json()); } catch { /* yok say */ }
 }, 15_000);

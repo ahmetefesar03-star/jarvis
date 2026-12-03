@@ -52,6 +52,10 @@
         <div><dt>DİSK</dt><dd id="sys-disk">–</dd></div>
       </dl>
     </section>
+    <div id="apps-block" hidden>
+      <div class="lbl">AÇIK UYGULAMALAR</div>
+      <ul id="sys-apps" class="apps"></ul>
+    </div>
 
     <section class="blk blk-timer">
       <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
@@ -61,7 +65,7 @@
       <div class="ring-text ring-text-timer"><span id="timer-main">--:--</span><small id="timer-label">HAZIR</small></div>
     </section>
     <div class="lbl">ZAMANLAYICI</div>
-    <div class="sub">"On dakikalık zamanlayıcı kur" deyin</div>
+    <div class="sub hint-sub">"On dakikalık zamanlayıcı kur" deyin</div>
     <div class="presets">
       <button type="button" data-min="1">1 DK</button>
       <button type="button" data-min="5">5 DK</button>
@@ -91,6 +95,7 @@
     </section>
     <div class="lbl">HAVA</div>
     <div id="w-details" class="sub"></div>
+    <div id="w-error" class="data-error" hidden></div>
 
     <section class="blk fx">
       <div class="lbl">DÖVİZ</div>
@@ -98,6 +103,7 @@
       <div class="fx-row"><span>EUR</span><b id="fx-eur">–</b></div>
       <svg id="fx-spark" class="spark" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"></svg>
       <div id="fx-date" class="sub"></div>
+      <div id="fx-error" class="data-error" hidden></div>
     </section>
 
     <section class="blk card mapbox">
