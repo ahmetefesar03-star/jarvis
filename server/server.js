@@ -817,7 +817,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
 
   function describeError(err) {
     const msg = apiMessage(err);
-    if (err instanceof Anthropic.AuthenticationError) return 'Claude API anahtarı geçersiz. ANAHTAR düğmesinden "Anahtarları test et" ile kontrol edin.';
+    if (err instanceof Anthropic.AuthenticationError) return 'Claude API anahtarı geçersiz. AYARLAR bölümünden "Anahtarları test et" ile kontrol edin.';
     if (err instanceof Anthropic.PermissionDeniedError) return 'Bu Claude anahtarının seçili modele erişimi yok. Ayarlar\'dan Haiku modelini deneyin.';
     if (err instanceof Anthropic.NotFoundError) return 'Seçili Claude modeli bulunamadı. Ayarlar\'dan başka bir model seçin.';
     if (err instanceof Anthropic.RateLimitError) return 'Claude\'a kısa sürede çok istek gitti. Birkaç saniye sonra tekrar sorun.';
