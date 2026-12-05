@@ -360,7 +360,16 @@ export class Speaker {
       buf = await this.ctx.decodeAudioData(ab);
     } catch (err) {
       if (gen !== this.gen) return;
-      // ElevenLabs çalışmadı: bu ve kalan cümleleri tarayıcı sesiyle oku.
+      if (err.kind === 'busy' || err.kind === 'bad' || err.kind === 'other' || err.name === 'EncodingError') {
+        // Geçici sorun: yalnızca bu cümleyi bilgisayar sesiyle oku, ElevenLabs açık kalsın.
+        this.current = null;
+        this.pending = Math.max(0, this.pending - 1);
+        this._speakBrowser(item.text, item.marks);
+        this._checkDone();
+        this._playNext();
+        return;
+      }
+      // Kalıcı sorun (anahtar, kota, izin): bu ve kalan cümleleri bilgisayar sesiyle oku.
       this.xi = false;
       if (this.onError) this.onError(err.message || 'Bilinmeyen hata');
       const rest = [item, ...this.queue];
@@ -439,7 +448,25 @@ function fireAll(fns) {
   for (const f of fns) { try { f(); } catch (err) { console.warn(err); } }
 }
 
-async function fetchTts(text, signal, previousText = '') {
+// ElevenLabs'in ücretsiz planı aynı anda yalnızca birkaç isteğe izin verir: en fazla 2 istek.
+let ttsActive = 0;
+const ttsWaiting = [];
+async function limited(fn) {
+  while (ttsActive >= 2) await new Promise((r) => ttsWaiting.push(r));
+  ttsActive++;
+  try { return await fn(); } finally {
+    ttsActive--;
+    const next = ttsWaiting.shift();
+    if (next) next();
+  }
+}
+
+function fetchTts(text, signal, previousText = '') {
+  return limited(() => fetchTtsNow(text, signal, previousText));
+}
+
+async function fetchTtsNow(text, signal, previousText = '') {
+  if (signal && signal.aborted) throw Object.assign(new Error('iptal'), { name: 'AbortError' });
   const r = await fetch('/api/tts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -448,8 +475,9 @@ async function fetchTts(text, signal, previousText = '') {
   });
   if (!r.ok) {
     let msg = `Ses alınamadı (${r.status}).`;
-    try { msg = (await r.json()).message || msg; } catch { /* yok say */ }
-    throw new Error(msg);
+    let kind = 'other';
+    try { const j = await r.json(); msg = j.message || msg; kind = j.kind || kind; } catch { /* yok say */ }
+    throw Object.assign(new Error(msg), { kind });
   }
   return r.arrayBuffer();
 }

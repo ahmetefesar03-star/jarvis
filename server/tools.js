@@ -122,7 +122,7 @@ function toolDefinitions() {
     },
     {
       name: 'get_markets',
-      description: 'TCMB döviz satış kurlarını (USD, EUR, GBP) ve son günlerin dolar/euro geçmişini getirir. Kur sorularında kullan.',
+      description: 'Anlık piyasa fiyatlarını (dolar, euro, sterlin, gram altın, bitcoin; günlük değişim yüzdesiyle) ve varsa Merkez Bankası kurunu getirir. Kur, altın ve kripto sorularında kullan.',
       eager_input_streaming: true,
       input_schema: { type: 'object', properties: {}, additionalProperties: false },
     },
@@ -134,6 +134,17 @@ function toolDefinitions() {
         type: 'object',
         properties: { query: { type: 'string', description: 'Aranacak ad, ör. "Mustafa Kemal Atatürk" veya "Ağrı Dağı"' } },
         required: ['query'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'show_map',
+      description: 'Ekrandaki dünya haritasında bir yeri gösterir: şehir, ülke, ilçe veya yer adı. Kullanıcı "haritada X\'i göster", "X nerede" gibi bir şey dediğinde kullan.',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: { place: { type: 'string', description: 'Yer adı, ör. "Paris" veya "Kapadokya"' } },
+        required: ['place'],
         additionalProperties: false,
       },
     },
@@ -233,6 +244,13 @@ async function runTool(name, input, ctx) {
         if (w && !w.hata && ctx.evidence) ctx.evidence.wiki.set(w.baslik.toLocaleLowerCase('tr-TR'), w);
         return w;
       }, ctx, '📚 Wikipedia\'ya bakılıyor…');
+    case 'show_map':
+      return runData(async () => {
+        const p = await data.resolvePlace(inp.place);
+        if (!p) return { hata: `"${inp.place}" haritada bulunamadı.` };
+        ctx.emit({ t: 'map', lat: p.lat, lon: p.lon, ad: [p.ad, p.ulke].filter(Boolean).join(', ') });
+        return { gosterildi: p.ad, ulke: p.ulke || null, bolge: p.bolge || null, lat: p.lat, lon: p.lon };
+      }, ctx, '🗺️ Haritada aranıyor…');
     case 'get_news':
       return runData(() => data.getNews({ categories: inp.categories, exclude: inp.exclude_categories, limit: inp.limit }), ctx, '📰 Haber kaynakları taranıyor…');
     case 'open_url': {

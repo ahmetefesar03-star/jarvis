@@ -55,7 +55,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       'X-Frame-Options': 'DENY',
       'Content-Security-Policy':
         "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
-        "img-src 'self' data: https://upload.wikimedia.org; media-src 'self' blob:; frame-ancestors 'none'",
+        "img-src 'self' data: https://upload.wikimedia.org https://*.basemaps.cartocdn.com; media-src 'self' blob:; frame-ancestors 'none'",
     });
     next();
   });
@@ -165,9 +165,11 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
 
   // HUD: kenar sütunlarda gösterilen gerçek hava ve kur bilgisi.
   app.get('/api/hud', async (req, res) => {
-    const [w, m] = await Promise.allSettled([data.getWeather(cfg('homeCity')), data.getMarkets()]);
+    const city = cfg('homeCity');
+    const [w, m, pl] = await Promise.allSettled([data.getWeather(city), data.getLiveRates(), data.resolvePlace(city)]);
     const hava = w.status === 'fulfilled' && w.value && !w.value.hata ? w.value : null;
     const kur = m.status === 'fulfilled' && m.value && m.value.kurlar && m.value.kurlar.USD ? m.value : null;
+    const place = pl.status === 'fulfilled' ? pl.value : null;
     const today = hava && hava.gunler && hava.gunler[0];
     // Neden alınamadığını kullanıcıya göster (ör. "bağlantı reddedildi", "HTTP 403").
     const why = (r, fallback) => {
@@ -179,17 +181,12 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     };
     if (!hava) console.error('Hava alınamadı:', why(w, 'veri yok'));
     if (!kur) console.error('Kur alınamadı:', why(m, 'veri yok'));
-    const city = cfg('homeCity');
-    const fromTable = CITIES[String(city || '').toLocaleLowerCase('tr-TR').trim()];
     res.json({
       havaHata: hava ? null : why(w, 'veri yok'),
       kurHata: kur ? null : why(m, 'veri yok'),
-      harita: hava && hava.koordinat
-        ? { sehir: hava.sehir, lat: hava.koordinat.lat, lon: hava.koordinat.lon }
-        : fromTable ? { sehir: city, lat: fromTable[0], lon: fromTable[1] } : null,
+      harita: place ? { sehir: place.ad, lat: place.lat, lon: place.lon } : null,
       hava: hava ? {
         sehir: hava.sehir,
-        koordinat: hava.koordinat,
         sicaklik: hava.simdi.sicaklik,
         hissedilen: hava.simdi.hissedilen,
         nem: hava.simdi.nem,
@@ -200,13 +197,28 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
         enYuksek: today ? today.en_yuksek : null,
         yagis: today ? today.yagis_olasiligi : null,
       } : null,
-      kur: kur ? {
-        tarih: kur.tarih,
-        usd: kur.kurlar.USD && kur.kurlar.USD.satis,
-        eur: kur.kurlar.EUR && kur.kurlar.EUR.satis,
-        gecmis: (kur.gecmis || []).map((g) => ({ tarih: g.tarih, usd: g.USD })),
-      } : null,
+      kur: kur ? { kaynak: kur.kaynak, zaman: kur.zaman, kurlar: kur.kurlar, gecmis: kur.gecmis } : null,
     });
+  });
+
+  // Hava detayı penceresi (24 saat + 7 gün).
+  app.get('/api/forecast', async (req, res) => {
+    try {
+      const f = await data.getForecast(cfg('homeCity'));
+      if (f.hata) return res.status(404).json({ message: f.hata });
+      res.json(f);
+    } catch (err) {
+      res.status(502).json({ message: 'Tahmin alınamadı: ' + (err.message || 'bağlantı hatası') });
+    }
+  });
+
+  // Açık uygulamalardan birini öne getirir (Windows).
+  app.post('/api/apps/focus', (req, res) => {
+    const pid = Number(req.body && req.body.pid);
+    if (process.platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) return res.status(400).json({ ok: false });
+    const ps = `(New-Object -ComObject WScript.Shell).AppActivate(${pid}) | Out-Null`;
+    require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 5000 }, () => {});
+    res.json({ ok: true });
   });
 
   // Açık uygulamalar (pencere başlığı olan programlar); 15 sn'de bir yenilenir. Yalnızca Windows.
@@ -214,7 +226,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
   function refreshOpenApps() {
     if (process.platform !== 'win32' || openApps.busy || Date.now() - openApps.at < 15_000) return;
     openApps.busy = true;
-    const ps = "Get-Process | Where-Object { $_.MainWindowTitle } | Sort-Object CPU -Descending | Select-Object -First 8 ProcessName, MainWindowTitle | ConvertTo-Json -Compress";
+    const ps = "Get-Process | Where-Object { $_.MainWindowTitle } | Sort-Object CPU -Descending | Select-Object -First 8 Id, ProcessName, MainWindowTitle | ConvertTo-Json -Compress";
     require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${ps}`],
       { windowsHide: true, timeout: 8000, encoding: 'utf8' }, (err, out) => {
         openApps.busy = false;
@@ -224,7 +236,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
           let arr = JSON.parse(out || '[]');
           if (!Array.isArray(arr)) arr = [arr];
           openApps.list = arr.filter((a) => a && a.ProcessName && a.ProcessName !== 'JARVIS')
-            .map((a) => ({ ad: String(a.ProcessName).slice(0, 30), baslik: String(a.MainWindowTitle || '').slice(0, 60) }));
+            .map((a) => ({ pid: Number(a.Id) || 0, ad: String(a.ProcessName).slice(0, 30), baslik: String(a.MainWindowTitle || '').slice(0, 60) }));
         } catch { /* yok say */ }
       });
   }
@@ -305,13 +317,60 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
   });
 
   // ---------- ElevenLabs ----------
-  function xiErrorMessage(status) {
-    if (status === 401) return 'ElevenLabs anahtarı geçersiz.';
-    if (status === 402 || status === 429) return 'ElevenLabs kredisi/kotası doldu.';
-    if (status === 404) return 'Seçili ElevenLabs sesi bulunamadı; Ayarlar\'dan yeniden seçin.';
-    if (status === 400 || status === 422) return 'ElevenLabs isteği reddetti.';
-    return `ElevenLabs hatası (${status}).`;
+  // ElevenLabs hatasını gerçek nedenine göre sınıflar (kota, izin, yoğunluk, ücretli ses...).
+  function xiProblem(status, bodyText = '') {
+    let code = '';
+    try {
+      const j = JSON.parse(bodyText || '{}');
+      code = String((j.detail && (j.detail.status || j.detail.code)) || j.status || '');
+    } catch { /* düz metin */ }
+    const t = `${code} ${bodyText}`.toLowerCase();
+    if (status === 401 && !/missing_permissions/.test(t)) return { kind: 'key', message: 'ElevenLabs anahtarı geçersiz.' };
+    if (/missing_permissions|permission/.test(t)) return { kind: 'perm', message: 'ElevenLabs anahtarında gerekli izin yok. Anahtarı oluştururken Text to Speech, Speech to Text ve Voices izinlerini açın.' };
+    if (/quota_exceeded|character_limit|insufficient_credits|exceeds your quota/.test(t)) return { kind: 'quota', message: 'ElevenLabs aylık karakter kotanız bitti.' };
+    if (status === 402 || /paid_plan|payment_required|upgrade/.test(t)) return { kind: 'paid', message: 'Seçili ses ücretsiz planda kullanılamıyor.' };
+    if (status === 429 || /too_many_concurrent|rate_limit/.test(t)) return { kind: 'busy', message: 'ElevenLabs aynı anda çok istek aldı.' };
+    if (status >= 500 || /system_busy/.test(t)) return { kind: 'busy', message: 'ElevenLabs şu an yoğun.' };
+    if (status === 404 || /voice_not_found/.test(t)) return { kind: 'voice', message: 'Seçili ElevenLabs sesi bulunamadı.' };
+    if (status === 400 || status === 422) return { kind: 'bad', message: 'ElevenLabs bu isteği işleyemedi.' };
+    return { kind: 'other', message: `ElevenLabs hatası (${status}).` };
   }
+  const xiErrorMessage = (status, body) => xiProblem(status, body).message;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // Ücretsiz planda her zaman çalışan hazır (premade) seslerden birini seçer.
+  const PREMADE_PREF = ['Daniel', 'George', 'Brian', 'Adam', 'Bill', 'Liam'];
+  async function premadeVoice() {
+    const r = await fetch(`${XI_BASE}/v1/voices`, { headers: { 'xi-api-key': cfg('xiKey') } });
+    if (!r.ok) return null;
+    const voices = ((await r.json()).voices || []).filter((v) => v && v.voice_id);
+    const premade = voices.filter((v) => v.category === 'premade');
+    const pool = premade.length ? premade : voices;
+    return PREMADE_PREF.map((n) => pool.find((v) => String(v.name || '').startsWith(n))).find(Boolean) || pool[0] || null;
+  }
+
+  async function xiTier() {
+    try {
+      const r = await fetch(`${XI_BASE}/v1/user/subscription`, { headers: { 'xi-api-key': cfg('xiKey') } });
+      if (!r.ok) return null;
+      return await r.json();
+    } catch { return null; }
+  }
+
+  // Ayarlar'daki durum satırı: plan, kullanılan/kalan karakter, seçili ses.
+  app.get('/api/xi/status', async (req, res) => {
+    if (!cfg('xiKey')) return res.json({ ok: false, message: 'Anahtar girilmemiş.' });
+    const sub = await xiTier();
+    res.json({
+      ok: true,
+      tier: sub && sub.tier ? String(sub.tier) : null,
+      used: sub && Number.isFinite(sub.character_count) ? sub.character_count : null,
+      limit: sub && Number.isFinite(sub.character_limit) ? sub.character_limit : null,
+      reset: sub && sub.next_character_count_reset_unix ? sub.next_character_count_reset_unix * 1000 : null,
+      voiceId: cfg('xiVoiceId'),
+      voiceName: cfg('xiVoiceName'),
+    });
+  });
 
   app.post('/api/xi/voices', async (req, res) => {
     const key = cfg('xiKey');
@@ -337,8 +396,9 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
   const xiGet = async (pathAndQuery) => {
     const r = await fetch(`${XI_BASE}${pathAndQuery}`, { headers: { 'xi-api-key': cfg('xiKey') } });
     if (!r.ok) {
-      console.error('ElevenLabs hatası', r.status, pathAndQuery.split('?')[0], (await r.text().catch(() => '')).slice(0, 200));
-      throw Object.assign(new Error(xiErrorMessage(r.status)), { status: r.status });
+      const body = await r.text().catch(() => '');
+      console.error('ElevenLabs hatası', r.status, pathAndQuery.split('?')[0], body.slice(0, 200));
+      throw Object.assign(new Error(xiErrorMessage(r.status, body)), { status: r.status });
     }
     return r.json();
   };
@@ -381,7 +441,15 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
   async function ensureVoice() {
     if (!cfg('xiKey')) return null;
     const mine = (await xiGet('/v1/voices')).voices || [];
-    if (mine.some((v) => v.voice_id === cfg('xiVoiceId'))) return cfg('xiVoiceId');
+    const current = mine.find((v) => v.voice_id === cfg('xiVoiceId'));
+    const sub = await xiTier();
+    const free = sub && String(sub.tier || '').toLowerCase() === 'free';
+    if (current && (!free || current.category === 'premade')) return cfg('xiVoiceId');
+    if (free) {
+      // Ücretsiz planda kütüphane sesleri API ile kullanılamayabilir: hazır ses seç.
+      const pv = await premadeVoice();
+      if (pv) { store.set({ xiVoiceId: pv.voice_id, xiVoiceName: String(pv.name || 'Hazır ses') }); return pv.voice_id; }
+    }
     try {
       const lib = await libraryVoices();
       if (lib[0]) {
@@ -482,9 +550,34 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       // Önceki cümle bağlam olarak verilir; tonlama cümleden cümleye kopmaz. Kabul edilmezse bağlamsız denenir.
       let r = await call(prev ? { ...base, previous_text: prev } : base);
       if (prev && (r.status === 400 || r.status === 422)) r = await call(base);
+      let switched = false;
+      for (let attempt = 1; !r.ok && attempt <= 3; attempt++) {
+        const body = await r.text().catch(() => '');
+        const prob = xiProblem(r.status, body);
+        console.error(`ElevenLabs ses hatası ${r.status} (${prob.kind}):`, body.slice(0, 200));
+        if (prob.kind === 'busy') {
+          await sleep(700 * attempt); // yoğunluk: biraz bekleyip yeniden dene
+          r = await call(base);
+        } else if ((prob.kind === 'paid' || prob.kind === 'voice') && !switched && !b.voiceId) {
+          // Bu ses kullanılamıyor: hazır seslerden birine kalıcı olarak geç.
+          const pv = await premadeVoice();
+          if (!pv) return res.status(502).json({ error: 'tts_upstream', kind: prob.kind, message: prob.message });
+          store.set({ xiVoiceId: pv.voice_id, xiVoiceName: String(pv.name || 'Hazır ses') });
+          console.log(`ElevenLabs: ses "${pv.name}" hazır sesine geçirildi.`);
+          switched = true;
+          r = await fetch(`${XI_BASE}/v1/text-to-speech/${encodeURIComponent(pv.voice_id)}?output_format=mp3_44100_128`, {
+            method: 'POST',
+            headers: { 'xi-api-key': key, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+            body: JSON.stringify(base),
+            signal: ac.signal,
+          });
+        } else {
+          return res.status(502).json({ error: 'tts_upstream', kind: prob.kind, message: prob.message });
+        }
+      }
       if (!r.ok) {
-        console.error(`ElevenLabs ses hatası ${r.status}:`, (await r.text().catch(() => '')).slice(0, 300));
-        return res.status(502).json({ error: 'tts_upstream', message: xiErrorMessage(r.status) });
+        const prob = xiProblem(r.status, await r.text().catch(() => ''));
+        return res.status(502).json({ error: 'tts_upstream', kind: prob.kind, message: prob.message });
       }
       const audio = Buffer.from(await r.arrayBuffer());
       if (cacheFile && audio.length > 0) {
@@ -532,9 +625,11 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     try {
       let r = await send(true);
       if (r.status === 400 || r.status === 422) r = await send(false); // dil parametresi kabul edilmezse onsuz dene
+      for (let attempt = 1; r.status === 429 && attempt <= 2; attempt++) { await sleep(800 * attempt); r = await send(true); }
       if (!r.ok) {
-        console.error(`ElevenLabs konuşma tanıma hatası ${r.status}:`, (await r.text().catch(() => '')).slice(0, 300));
-        return res.status(502).json({ message: xiErrorMessage(r.status) });
+        const body = await r.text().catch(() => '');
+        console.error(`ElevenLabs konuşma tanıma hatası ${r.status}:`, body.slice(0, 300));
+        return res.status(502).json({ message: 'Konuşma tanıma: ' + xiErrorMessage(r.status, body) });
       }
       const j = await r.json();
       res.json({ text: typeof j.text === 'string' ? j.text.trim() : '' });
@@ -587,7 +682,7 @@ Her cevapta en az bir görsel olsun; kısa sohbette bir "ikon" yeterli. Görsel 
 Doğruluk: "sayi", "grafik" ve "harita"daki her rakam ve şehir araç çıktısında birebir geçmeli; yuvarlama ya da kendi bilgin yasak. Araçta veri yoksa o görseli kullanma. Kurallara uymayan görsel ekrana çıkmaz.
 
 # Araçlar
-- get_weather: hava soruları (şehir verilmezse kullanıcının şehri: ${cfg('homeCity')}). get_markets: döviz. wiki_lookup: kişi, yer, kurum, kavram; sayısal sorularda önce "sayi" sonra "kisi_yer" sahnesi. get_news: haberler.
+- get_weather: hava soruları (şehir verilmezse kullanıcının şehri: ${cfg('homeCity')}). get_markets: döviz. wiki_lookup: kişi, yer, kurum, kavram; sayısal sorularda önce "sayi" sonra "kisi_yer" sahnesi. get_news: haberler. show_map: ekrandaki dünya haritasında bir yeri gösterir; "X nerede" sorularında kullan.
 ${web ? '- web_search / web_fetch: diğer güncel bilgiler. Bunlardan gelen rakamları "sayi" veya "grafik" görseline koyma; sesle söyle.' : '- İnternette genel arama kapalı.'}
 - open_url, open_app, set_timer ve run_command ile bilgisayarda iş yapabilirsin. ${cfg('confirmAlways') ? 'run_command her seferinde kullanıcı onayına sunulur.' : 'run_command onaysız çalışır; silme, biçimlendirme gibi geri alınamaz işlerde istek belirsizse önce sesli teyit iste ve yalnızca istenen dosyalara dokun.'}
 - Bir araç kullanmadan önce tek kısa cümle söyleyebilirsin; bitince sonucu kısaca bildir.
@@ -617,15 +712,25 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     return tools;
   }
 
+  function apiMessage(err) {
+    const m = err && err.error && err.error.error && err.error.error.message;
+    return typeof m === 'string' ? m : (err && err.message) || '';
+  }
+
   function describeError(err) {
-    if (err instanceof Anthropic.AuthenticationError) return 'Claude API anahtarı geçersiz. Ayarlar\'dan kontrol edin.';
-    if (err instanceof Anthropic.PermissionDeniedError) return 'Bu API anahtarının seçili modele veya özelliğe erişim izni yok.';
+    const msg = apiMessage(err);
+    if (err instanceof Anthropic.AuthenticationError) return 'Claude API anahtarı geçersiz. ANAHTAR düğmesinden "Anahtarları test et" ile kontrol edin.';
+    if (err instanceof Anthropic.PermissionDeniedError) return 'Bu Claude anahtarının seçili modele erişimi yok. Ayarlar\'dan Haiku modelini deneyin.';
     if (err instanceof Anthropic.NotFoundError) return 'Seçili Claude modeli bulunamadı. Ayarlar\'dan başka bir model seçin.';
-    if (err instanceof Anthropic.RateLimitError) return 'Çok fazla istek gönderildi. Biraz bekleyip tekrar deneyin.';
-    if (err instanceof Anthropic.BadRequestError) return 'Claude isteği reddetti. Genelde sebebi Claude hesabında bakiye olmamasıdır.';
+    if (err instanceof Anthropic.RateLimitError) return 'Claude\'a kısa sürede çok istek gitti. Birkaç saniye sonra tekrar sorun.';
+    if (err instanceof Anthropic.BadRequestError) {
+      if (/credit balance|billing|purchase credits/i.test(msg)) return 'Claude hesabınızda kredi kalmamış. platform.claude.com → Billing bölümünden bakiye yükleyin.';
+      if (/web_search|web_fetch|tool/i.test(msg)) return 'İnternet araması bu hesapta açık değil. Ayarlar\'dan "İnternette arama"yı kapatıp tekrar deneyin.';
+      return 'Claude bu soruyu işleyemedi. Lütfen tekrar sorun' + (msg ? ` (${msg.slice(0, 100)})` : '') + '.';
+    }
     if (err instanceof Anthropic.InternalServerError) return 'Claude şu an yoğun. Birkaç saniye sonra tekrar deneyin.';
     if (err instanceof Anthropic.APIConnectionError) return "Claude'a bağlanılamadı. İnternet bağlantınızı kontrol edin.";
-    return 'Beklenmeyen bir hata oluştu.';
+    return 'Beklenmeyen bir sorun oldu, tekrar dener misiniz?';
   }
 
   // Konuşma geçmişi: API'nin döndürdüğü içerik blokları değiştirilmeden tutulur (yalnızca sona eklenir).

@@ -2,7 +2,7 @@ import { Orb } from './orb.js';
 import { AudioEngine } from './audio.js';
 import { Recognizer, CloudRecognizer, Speaker, recognitionErrorMessage } from './speech.js';
 import { askClaude, sendConfirm, resetChat, ChatError } from './chat.js';
-import { SceneView, drawHomeMap } from './scene.js';
+import { SceneView } from './scene.js';
 
 const LABELS = {
   uyku: 'Uykuda',
@@ -321,6 +321,9 @@ async function handleUserText(text, my) {
       case 'timer':
         addTimer(ev.seconds, ev.label);
         break;
+      case 'map':
+        openMap({ lat: ev.lat, lon: ev.lon, ad: ev.ad });
+        break;
       case 'visual': {
         const v = ev.v;
         speaker.mark(() => { if (my === session) scene.show(v); }); // ilgili cümle okunurken göster
@@ -375,9 +378,14 @@ newChatBtn.addEventListener('click', async () => {
   await resetChat();
   showNotice('Yeni sohbet başladı.');
 });
-$('orb').addEventListener('click', () => { if (overlay.hidden && confirmBox.hidden && settingsBox.hidden) onTalkKey(); });
+const anyModalOpen = () => Boolean(document.querySelector('.modal:not([hidden])'));
+$('orb').addEventListener('click', () => { if (overlay.hidden && confirmBox.hidden && !anyModalOpen()) onTalkKey(); });
 
 document.addEventListener('keydown', (e) => {
+  if (!$('map-modal').hidden || !$('wx-modal').hidden) {
+    if (e.key === 'Escape') { closeMap(); closeWeather(); }
+    return;
+  }
   if (!settingsBox.hidden) {
     if (e.key === 'Escape') closeSettings();
     return;
@@ -583,8 +591,27 @@ function setVoiceOptions(voices, selectedId, selectedName) {
   }
 }
 
+async function refreshXiStatus() {
+  const el = $('xi-status');
+  try {
+    const st = await (await fetch('/api/xi/status')).json();
+    if (!st.ok) { el.textContent = 'Durum: anahtar girilmemiş.'; el.className = 'xi-status'; return; }
+    const parts = [];
+    if (st.tier) parts.push(`Plan: ${String(st.tier).toUpperCase()}`);
+    if (st.limit) parts.push(`${Number(st.used).toLocaleString('tr-TR')} / ${Number(st.limit).toLocaleString('tr-TR')} karakter kullanıldı`);
+    if (st.reset) parts.push(`yenilenme: ${new Date(st.reset).toLocaleDateString('tr-TR')}`);
+    if (st.voiceName) parts.push(`Ses: ${st.voiceName}`);
+    const full = st.limit && st.used >= st.limit;
+    el.textContent = (full ? 'Kota doldu · ' : 'Durum: ') + (parts.join(' · ') || 'anahtar kayıtlı');
+    el.className = 'xi-status ' + (full ? 'err' : 'ok');
+  } catch {
+    el.textContent = '';
+  }
+}
+
 async function openSettings() {
   settingsMessage('');
+  refreshXiStatus();
   $('test-claude').textContent = '';
   $('test-xi').textContent = '';
   try {
@@ -823,16 +850,34 @@ async function refreshSystem() {
     $('sys-disk').textContent = st.disk === null ? '–' : `%${st.disk} dolu`;
     const apps = Array.isArray(st.apps) ? st.apps : [];
     $('apps-block').hidden = apps.length === 0;
-    $('sys-apps').replaceChildren(...apps.slice(0, 6).map((a) => {
+    const list = $('sys-apps');
+    list.replaceChildren(...apps.slice(0, 6).map((a) => {
       const li = document.createElement('li');
-      li.textContent = a.ad;
+      li.title = 'Tıklayın: bu pencereyi öne getir';
+      const ic = document.createElement('i');
+      ic.setAttribute('data-lucide', appIcon(a.ad));
+      ic.className = 'sc-icon';
+      const name = document.createElement('div');
+      name.textContent = a.ad;
       const t = document.createElement('span');
       t.textContent = a.baslik;
-      li.append(t);
+      li.append(ic, name, t);
+      li.addEventListener('click', () => {
+        fetch('/api/apps/focus', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: a.pid }) }).catch(() => {});
+      });
       return li;
     }));
+    if (window.lucide) { try { window.lucide.createIcons({ icons: window.lucide.icons, root: list }); } catch { /* yok say */ } }
   } catch { /* yok say */ }
 }
+
+const APP_ICONS = {
+  chrome: 'globe', msedge: 'globe', firefox: 'globe', opera: 'globe', brave: 'globe',
+  spotify: 'music', code: 'terminal', windowsterminal: 'terminal', powershell: 'terminal', cmd: 'terminal',
+  discord: 'message-circle', whatsapp: 'message-circle', telegram: 'message-circle', explorer: 'folder',
+  steam: 'trophy', winword: 'book-open', excel: 'trending-up', powerpnt: 'monitor', vlc: 'film', obs64: 'film',
+};
+const appIcon = (name) => APP_ICONS[String(name || '').toLowerCase()] || 'monitor';
 
 function setIndicator(id, on, value) {
   const el = $(id);
@@ -894,21 +939,199 @@ async function refreshHud() {
   errF.textContent = h.kurHata ? `Kur alınamadı: ${h.kurHata}` : '';
   const m = h.harita;
   if (m) {
-    drawHomeMap($('home-map'), m.lat, m.lon, m.sehir);
+    setHome(m.lat, m.lon, m.sehir);
     $('map-coord').textContent = `${Number(m.lat).toFixed(3)}° ${Number(m.lon).toFixed(3)}°`;
-    $('map-label').textContent = `${m.sehir} · Türkiye`;
-  } else if (!$('home-map').childElementCount) {
-    drawHomeMap($('home-map'), 0, 0, '');
+    $('map-label').textContent = m.sehir;
+  } else {
     $('map-label').textContent = 'Şehrinizi Ayarlar\'dan girin';
+    if (!smallMap) setHome(39, 35, 'Türkiye', 4);
   }
-  const k = h.kur;
-  if (k) {
-    $('fx-usd').textContent = `${nf(k.usd, 4)} ₺`;
-    $('fx-eur').textContent = `${nf(k.eur, 4)} ₺`;
-    drawSpark($('fx-spark'), (k.gecmis || []).map((g) => g.usd).filter((v) => typeof v === 'number'));
-    $('fx-date').textContent = k.tarih ? `Merkez Bankası · ${k.tarih}` : '';
+  renderFx(h.kur);
+}
+
+// ---------- Döviz (anlık) ----------
+const FX_ROWS = [['USD', 'DOLAR', '₺', 4], ['EUR', 'EURO', '₺', 4], ['GBP', 'STERLİN', '₺', 4], ['ALTIN', 'GRAM ALTIN', '₺', 0], ['BTC', 'BITCOIN', '$', 0]];
+function renderFx(k) {
+  if (!k) return;
+  $('fx-list').replaceChildren(...FX_ROWS.filter(([code]) => k.kurlar[code]).map(([code, label, unit, dec]) => {
+    const r = k.kurlar[code];
+    const row = document.createElement('div');
+    row.className = 'fx-item';
+    const name = document.createElement('span');
+    name.textContent = label;
+    const val = document.createElement('b');
+    val.textContent = `${Number(r.fiyat).toLocaleString('tr-TR', { minimumFractionDigits: dec, maximumFractionDigits: dec })} ${unit}`;
+    const ch = document.createElement('i');
+    if (typeof r.degisim === 'number') {
+      const up = r.degisim > 0.005;
+      const down = r.degisim < -0.005;
+      ch.className = up ? 'fx-up' : down ? 'fx-down' : 'fx-flat';
+      ch.textContent = `${up ? '▲' : down ? '▼' : '•'} %${Math.abs(r.degisim).toLocaleString('tr-TR', { maximumFractionDigits: 2 })}`;
+    }
+    row.append(name, val, ch);
+    return row;
+  }));
+  drawSpark($('fx-spark'), (k.gecmis || []).filter((v) => typeof v === 'number'));
+  const t = k.zaman ? new Date(k.zaman).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '';
+  $('fx-date').textContent = `${k.kaynak}${t ? ' · ' + t : ''}${k.gecmis && k.gecmis.length ? ' · 24 SAAT' : ''}`;
+}
+
+// ---------- Dünya haritası (Leaflet + koyu harita) ----------
+const TILE_URL = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+const TILE_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> katkıcıları &copy; <a href="https://carto.com/attributions">CARTO</a>';
+let smallMap = null;
+let bigMap = null;
+let homeMarker = null;
+let bigHome = null;
+let bigTarget = null;
+let homeLatLng = null;
+let homeName = '';
+
+function makeMap(el, interactive) {
+  if (!window.L) return null;
+  const opts = { worldCopyJump: true, zoomControl: interactive, minZoom: 2, attributionControl: true };
+  if (!interactive) Object.assign(opts, { dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false });
+  const m = window.L.map(el, opts);
+  window.L.tileLayer(TILE_URL, { subdomains: 'abcd', maxZoom: 19, attribution: TILE_ATTR }).addTo(m);
+  m.attributionControl.setPrefix(false);
+  return m;
+}
+
+function pin(map, latlng, label, warm) {
+  const color = warm ? '#d9874a' : '#5fd0e4';
+  const tip = document.createElement('span');
+  tip.textContent = label; // metin olarak (HTML değil)
+  return window.L.circleMarker(latlng, { radius: 6, color, weight: 2, fillColor: color, fillOpacity: 0.6 })
+    .bindTooltip(tip, { permanent: true, direction: 'top', className: 'jt', offset: [0, -6] })
+    .addTo(map);
+}
+
+function setHome(lat, lon, name, zoom = 6) {
+  homeLatLng = [lat, lon];
+  homeName = name;
+  if (!smallMap) {
+    smallMap = makeMap($('home-map'), false);
+    if (!smallMap) return;
+    smallMap.on('click', () => openMap());
+  }
+  smallMap.setView(homeLatLng, zoom);
+  if (homeMarker) homeMarker.remove();
+  homeMarker = pin(smallMap, homeLatLng, name);
+}
+
+function openMap(target) {
+  $('map-modal').hidden = false;
+  if (!bigMap) bigMap = makeMap($('big-map'), true);
+  if (!bigMap) return;
+  setTimeout(() => {
+    bigMap.invalidateSize();
+    if (homeLatLng) {
+      if (bigHome) bigHome.remove();
+      bigHome = pin(bigMap, homeLatLng, homeName || 'Ev');
+    }
+    if (target) {
+      if (bigTarget) bigTarget.remove();
+      bigTarget = pin(bigMap, [target.lat, target.lon], target.ad, true);
+      $('map-title').textContent = `Harita · ${target.ad}`;
+      bigMap.flyTo([target.lat, target.lon], 9, { duration: 1.2 });
+    } else {
+      $('map-title').textContent = 'Harita';
+      bigMap.setView(homeLatLng || [39, 35], homeLatLng ? 8 : 4);
+    }
+  }, 60);
+}
+const closeMap = () => { $('map-modal').hidden = true; };
+$('map-expand').addEventListener('click', (e) => { e.stopPropagation(); openMap(); });
+$('map-close').addEventListener('click', closeMap);
+
+// ---------- Hava detayı (24 saat + 7 gün) ----------
+function renderHourly(hours) {
+  const el = $('wx-hourly');
+  el.replaceChildren();
+  const pts = hours.filter((x) => typeof x.sicaklik === 'number');
+  if (pts.length < 2) return;
+  const NS = 'http://www.w3.org/2000/svg';
+  const W = 720; const H = 150; const P = 26;
+  const temps = pts.map((x) => x.sicaklik);
+  const min = Math.min(...temps); const max = Math.max(...temps); const span = max - min || 1;
+  const x = (i) => P + (i * (W - 2 * P)) / (pts.length - 1);
+  const y = (t) => H - 34 - ((t - min) / span) * (H - 70);
+  const add = (tag, attrs, text) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [a, v] of Object.entries(attrs)) n.setAttribute(a, String(v));
+    if (text !== undefined) n.textContent = text;
+    el.append(n);
+    return n;
+  };
+  pts.forEach((p, i) => { if (p.yagis) add('rect', { x: x(i) - 5, y: H - 20 - (p.yagis / 100) * 30, width: 10, height: (p.yagis / 100) * 30, class: 'rain' }); });
+  const line = pts.map((p, i) => `${x(i).toFixed(1)},${y(p.sicaklik).toFixed(1)}`).join(' ');
+  add('polygon', { points: `${x(0)},${H - 20} ${line} ${x(pts.length - 1)},${H - 20}`, class: 'ar' });
+  add('polyline', { points: line, class: 'ln' });
+  pts.forEach((p, i) => {
+    if (i % 3 !== 0) return;
+    add('text', { x: x(i), y: y(p.sicaklik) - 8, 'text-anchor': 'middle', class: 't' }, `${Math.round(p.sicaklik)}°`);
+    add('text', { x: x(i), y: H - 4, 'text-anchor': 'middle' }, p.saat);
+  });
+}
+
+function renderDays(days) {
+  const wrap = $('wx-days');
+  wrap.replaceChildren(...days.map((d) => {
+    const c = document.createElement('div');
+    c.className = 'wx-day';
+    const n = document.createElement('div');
+    n.textContent = d.kisa || d.gun;
+    const ic = document.createElement('i');
+    ic.setAttribute('data-lucide', d.ikon || 'cloud');
+    ic.className = 'sc-icon';
+    const t = document.createElement('b');
+    t.textContent = `${Math.round(d.en_yuksek)}° / ${Math.round(d.en_dusuk)}°`;
+    const desc = document.createElement('div');
+    desc.textContent = d.durum;
+    const rn = document.createElement('div');
+    rn.className = 'rn';
+    rn.textContent = d.yagis === null ? '' : `☂ %${d.yagis}`;
+    c.append(n, ic, t, desc, rn);
+    return c;
+  }));
+  if (window.lucide) { try { window.lucide.createIcons({ icons: window.lucide.icons, root: wrap }); } catch { /* yok say */ } }
+}
+
+async function openWeather() {
+  $('wx-modal').hidden = false;
+  $('wx-msg').textContent = 'Tahmin alınıyor…';
+  try {
+    const r = await fetch('/api/forecast');
+    const f = await r.json();
+    if (!r.ok) throw new Error(f.message || 'Tahmin alınamadı.');
+    $('wx-title').textContent = `Hava · ${f.sehir}`;
+    renderHourly(f.saatlik || []);
+    renderDays(f.gunler || []);
+    $('wx-msg').textContent = 'Kaynak: Open-Meteo · çubuklar yağış olasılığını gösterir';
+  } catch (err) {
+    $('wx-msg').textContent = err.message || 'Tahmin alınamadı.';
   }
 }
+const closeWeather = () => { $('wx-modal').hidden = true; };
+$('weather-card').addEventListener('click', openWeather);
+$('weather-card').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openWeather(); } });
+$('wx-close').addEventListener('click', closeWeather);
+
+// ---------- Zamanlayıcı halkası: dokun → iptal / kronometre ----------
+function ringAction() {
+  const list = [...timers].sort((a, b) => a.end - b.end);
+  if (list.length) {
+    const t = list[0];
+    clearTimeout(t.handle);
+    timers.delete(t);
+    showNotice(`⏰ Zamanlayıcı iptal edildi: ${t.label}`);
+    renderTimers();
+  } else {
+    $('stopwatch-btn').click();
+  }
+}
+$('timer-ring').addEventListener('click', ringAction);
+$('timer-ring').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); ringAction(); } });
 
 // Alt düğmeler
 $('key-btn').addEventListener('click', openSettings);
@@ -926,9 +1149,8 @@ setInterval(refreshSystem, 4000);
 refreshHud();
 let hudTimer = 0;
 async function hudLoop() {
-  await refreshHud();
-  const failing = !$('w-error').hidden || !$('fx-error').hidden;
-  hudTimer = setTimeout(hudLoop, failing ? 60_000 : 10 * 60_000);
+  await refreshHud(); // kur dakikada bir yenilenir; hava sunucuda 10 dk saklanır
+  hudTimer = setTimeout(hudLoop, 60_000);
 }
 clearTimeout(hudTimer);
 hudTimer = setTimeout(hudLoop, 60_000);

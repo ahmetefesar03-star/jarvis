@@ -28,6 +28,8 @@ const CITIES = {
   'sinop': [42.03, 35.15], 'giresun': [40.91, 38.39], 'artvin': [41.18, 41.82], 'hakkari': [37.57, 43.74],
   'bodrum': [37.04, 27.43], 'alanya': [36.54, 32.00], 'iskenderun': [36.59, 36.17], 'kapadokya': [38.64, 34.83],
 };
+// 81 il ve sık kullanılan ilçeler de haritada gösterilebilir.
+for (const [k, v] of Object.entries(require('./places').PROVINCES)) if (!CITIES[k]) CITIES[k] = [v[1], v[2]];
 const cityKey = (s) => String(s || '').toLocaleLowerCase('tr-TR').trim();
 
 // Araç çıktılarındaki tüm sayıları (TR ve EN biçimleri) bir kümeye çıkarır.

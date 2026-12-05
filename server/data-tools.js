@@ -14,7 +14,10 @@ const URLS = {
   forecast: process.env.JARVIS_TEST_FORECAST_URL || 'https://api.open-meteo.com/v1/forecast',
   tcmb: process.env.JARVIS_TEST_TCMB_URL || 'https://www.tcmb.gov.tr/kurlar',
   wiki: process.env.JARVIS_TEST_WIKI_URL || 'https://tr.wikipedia.org',
+  binance: process.env.JARVIS_TEST_BINANCE_URL || 'https://api.binance.com',
+  erapi: process.env.JARVIS_TEST_ERAPI_URL || 'https://open.er-api.com',
 };
+const { lookupPlace } = require('./places');
 
 const NEWS_SOURCES = [
   { ad: 'BBC Türkçe', url: 'https://feeds.bbci.co.uk/turkce/rss.xml', kategori: 'gundem' },
@@ -32,9 +35,9 @@ if (process.env.JARVIS_TEST_NEWS_URL) {
     { ad: 'Test Ekonomi', url: process.env.JARVIS_TEST_NEWS_URL + '?ekonomi', kategori: 'ekonomi' });
 }
 
-async function fetchText(url) {
+async function fetchText(url, timeoutMs = TIMEOUT_MS) {
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
     const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: '*/*' }, signal: ac.signal });
     if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}`), { status: r.status });
@@ -68,21 +71,48 @@ const WMO = {
 };
 const wmo = (code) => WMO[code] || ['bilinmiyor', 'cloud'];
 
+// Yer adını koordinata çevirir: önce Türkiye il/ilçe tablosu, sonra Open-Meteo (en uygun sonuç).
+async function resolvePlace(name) {
+  const q = String(name || '').trim() || 'İstanbul';
+  const hit = lookupPlace(q);
+  if (hit) return { ad: hit.ad, ulke: 'Türkiye', lat: hit.lat, lon: hit.lon };
+  return cached('yer:' + q.toLocaleLowerCase('tr-TR'), 24 * 3600_000, async () => {
+    const g = JSON.parse(await fetchText(`${URLS.geocode}?name=${encodeURIComponent(q)}&count=10&language=tr&format=json`));
+    const list = g && Array.isArray(g.results) ? g.results : [];
+    if (!list.length) return null;
+    // Başkent / il merkezi önce, sonra nüfusu en büyük olan (aynı adlı köyler elensin).
+    const rank = (r) => ({ PPLC: 4, PPLA: 3, PPLA2: 2, PPL: 1 }[r.feature_code] || 0);
+    list.sort((a, b) => (rank(b) - rank(a)) || ((b.population || 0) - (a.population || 0)));
+    const r = list[0];
+    return { ad: r.name, bolge: r.admin1, ulke: r.country, lat: r.latitude, lon: r.longitude };
+  });
+}
+
+const DAYS = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
+const DAYS_SHORT = ['PAZ', 'PZT', 'SAL', 'ÇAR', 'PER', 'CUM', 'CMT'];
+
+async function forecastFor(place, days, hourly) {
+  const q = new URLSearchParams({
+    latitude: String(place.lat),
+    longitude: String(place.lon),
+    current: 'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m',
+    daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+    timezone: 'auto',
+    forecast_days: String(days),
+  });
+  if (hourly) {
+    q.set('hourly', 'temperature_2m,precipitation_probability,weather_code');
+    q.set('forecast_hours', '24');
+  }
+  return JSON.parse(await fetchText(`${URLS.forecast}?${q}`));
+}
+
 async function getWeather(city) {
   const name = String(city || '').trim() || 'İstanbul';
   return cached('hava:' + name.toLocaleLowerCase('tr-TR'), 10 * 60_000, async () => {
-    const g = JSON.parse(await fetchText(`${URLS.geocode}?name=${encodeURIComponent(name)}&count=1&language=tr&format=json`));
-    const place = g && Array.isArray(g.results) && g.results[0];
+    const place = await resolvePlace(name);
     if (!place) return { hata: `"${name}" adlı yer bulunamadı.` };
-    const q = new URLSearchParams({
-      latitude: String(place.latitude),
-      longitude: String(place.longitude),
-      current: 'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m',
-      daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
-      timezone: 'auto',
-      forecast_days: '3',
-    });
-    const f = JSON.parse(await fetchText(`${URLS.forecast}?${q}`));
+    const f = await forecastFor(place, 3, false);
     const c = f.current || {};
     const d = f.daily || {};
     const days = (d.time || []).map((t, i) => ({
@@ -94,9 +124,9 @@ async function getWeather(city) {
     }));
     return {
       kaynak: 'Open-Meteo',
-      yer: [place.name, place.admin1, place.country].filter(Boolean).join(', '),
-      sehir: place.name,
-      koordinat: { lat: place.latitude, lon: place.longitude },
+      yer: [place.ad, place.bolge, place.ulke].filter(Boolean).join(', '),
+      sehir: place.ad,
+      koordinat: { lat: place.lat, lon: place.lon },
       simdi: {
         zaman: c.time,
         sicaklik: c.temperature_2m,
@@ -107,6 +137,40 @@ async function getWeather(city) {
         ikon: wmo(c.weather_code)[1],
       },
       gunler: days,
+    };
+  });
+}
+
+// Hava detayı penceresi: 24 saatlik ve 7 günlük tahmin.
+async function getForecast(city) {
+  const name = String(city || '').trim() || 'İstanbul';
+  return cached('tahmin:' + name.toLocaleLowerCase('tr-TR'), 15 * 60_000, async () => {
+    const place = await resolvePlace(name);
+    if (!place) return { hata: `"${name}" adlı yer bulunamadı.` };
+    const f = await forecastFor(place, 7, true);
+    const d = f.daily || {};
+    const h = f.hourly || {};
+    return {
+      sehir: place.ad,
+      gunler: (d.time || []).map((t, i) => {
+        const [durum, ikon] = wmo(d.weather_code && d.weather_code[i]);
+        const wd = new Date(t + 'T12:00:00').getDay();
+        return {
+          tarih: t,
+          gun: DAYS[wd],
+          kisa: i === 0 ? 'BUGÜN' : DAYS_SHORT[wd],
+          durum, ikon,
+          en_yuksek: d.temperature_2m_max ? d.temperature_2m_max[i] : null,
+          en_dusuk: d.temperature_2m_min ? d.temperature_2m_min[i] : null,
+          yagis: d.precipitation_probability_max ? d.precipitation_probability_max[i] : null,
+        };
+      }),
+      saatlik: (h.time || []).slice(0, 24).map((t, i) => ({
+        saat: String(t).slice(11, 16),
+        sicaklik: h.temperature_2m ? h.temperature_2m[i] : null,
+        yagis: h.precipitation_probability ? h.precipitation_probability[i] : null,
+        ikon: wmo(h.weather_code && h.weather_code[i])[1],
+      })),
     };
   });
 }
@@ -128,35 +192,71 @@ function parseTcmb(xml) {
   return out;
 }
 
-const pad = (n) => String(n).padStart(2, '0');
+const GRAM_PER_OUNCE = 31.1035;
 
-async function getMarkets() {
-  return cached('kur', 30 * 60_000, async () => {
-    const today = parseTcmb(await fetchText(`${URLS.tcmb}/today.xml`));
-    // Son 7 iş günü geçmişi (grafik için). Hafta sonu/tatil günleri 404 döner, atlanır.
-    const history = [];
-    const day = new Date();
-    for (let i = 1; i <= 12 && history.length < 7; i++) {
-      const t = new Date(day.getTime() - i * 86400_000);
-      if (t.getDay() === 0 || t.getDay() === 6) continue;
-      const ym = `${t.getFullYear()}${pad(t.getMonth() + 1)}`;
-      const dmy = `${pad(t.getDate())}${pad(t.getMonth() + 1)}${t.getFullYear()}`;
+async function binanceTicker(symbol) {
+  const t = JSON.parse(await fetchText(`${URLS.binance}/api/v3/ticker/24hr?symbol=${symbol}`, 6000));
+  const last = Number(t.lastPrice);
+  if (!Number.isFinite(last) || last <= 0) throw new Error(`${symbol} fiyatı yok`);
+  return { fiyat: last, degisim: Number(t.priceChangePercent) || 0 };
+}
+
+// Anlık piyasa fiyatları. Önce Binance (saniyelik), olmazsa ExchangeRate-API (günlük).
+async function getLiveRates() {
+  return cached('canli-kur', 30_000, async () => {
+    try {
+      const [usdt, eur, gbp, paxg, btc] = await Promise.allSettled(
+        ['USDTTRY', 'EURUSDT', 'GBPUSDT', 'PAXGUSDT', 'BTCUSDT'].map(binanceTicker));
+      if (usdt.status !== 'fulfilled') throw usdt.reason;
+      const u = usdt.value;
+      const cross = (r) => (r.status === 'fulfilled'
+        ? { fiyat: r.value.fiyat * u.fiyat, degisim: ((1 + r.value.degisim / 100) * (1 + u.degisim / 100) - 1) * 100 }
+        : null);
+      const rates = { USD: { fiyat: u.fiyat, degisim: u.degisim }, EUR: cross(eur), GBP: cross(gbp) };
+      const g = cross(paxg);
+      if (g) rates.ALTIN = { fiyat: g.fiyat / GRAM_PER_OUNCE, degisim: g.degisim };
+      if (btc.status === 'fulfilled') rates.BTC = { fiyat: btc.value.fiyat, degisim: btc.value.degisim, birim: '$' };
+      let gecmis = [];
       try {
-        const p = parseTcmb(await fetchText(`${URLS.tcmb}/${ym}/${dmy}.xml`));
-        if (p.kurlar.USD) history.unshift({ tarih: p.tarih, USD: p.kurlar.USD.satis, EUR: p.kurlar.EUR && p.kurlar.EUR.satis });
-      } catch { /* tatil veya erişim sorunu */ }
+        const k = JSON.parse(await fetchText(`${URLS.binance}/api/v3/klines?symbol=USDTTRY&interval=1h&limit=24`, 6000));
+        gecmis = (Array.isArray(k) ? k : []).map((row) => Number(row[4])).filter((v) => Number.isFinite(v));
+      } catch { /* grafik olmadan devam */ }
+      return { kaynak: 'Binance (anlık piyasa, USDT/TRY)', zaman: new Date().toISOString(), kurlar: rates, gecmis };
+    } catch (err) {
+      const j = JSON.parse(await fetchText(`${URLS.erapi}/v6/latest/USD`, 8000));
+      if (!j || !j.rates || !j.rates.TRY) throw err;
+      const tr = j.rates.TRY;
+      return {
+        kaynak: 'ExchangeRate-API (günlük)',
+        zaman: j.time_last_update_utc ? new Date(j.time_last_update_utc).toISOString() : new Date().toISOString(),
+        kurlar: {
+          USD: { fiyat: tr, degisim: null },
+          EUR: j.rates.EUR ? { fiyat: tr / j.rates.EUR, degisim: null } : null,
+          GBP: j.rates.GBP ? { fiyat: tr / j.rates.GBP, degisim: null } : null,
+        },
+        gecmis: [],
+      };
     }
-    if (today.kurlar.USD && (!history.length || history[history.length - 1].tarih !== today.tarih)) {
-      history.push({ tarih: today.tarih, USD: today.kurlar.USD.satis, EUR: today.kurlar.EUR && today.kurlar.EUR.satis });
-    }
-    return {
-      kaynak: 'TCMB (döviz satış kuru)',
-      tarih: today.tarih,
-      not: 'TCMB kurları iş günlerinde 15.30\'da açıklanır; tarih bugünden eskiyse son açıklanan kurdur.',
-      kurlar: today.kurlar,
-      gecmis: history,
-    };
   });
+}
+
+// Merkez Bankası resmi kuru (yalnızca bugün; kısa zaman aşımı).
+async function getTcmb() {
+  return cached('tcmb', 30 * 60_000, async () => {
+    const t = parseTcmb(await fetchText(`${URLS.tcmb}/today.xml`, 6000));
+    return { kaynak: 'TCMB (döviz satış kuru)', tarih: t.tarih, kurlar: t.kurlar };
+  });
+}
+
+// Jarvis'in get_markets aracı: anlık piyasa + varsa Merkez Bankası.
+async function getMarkets() {
+  const [live, tcmb] = await Promise.allSettled([getLiveRates(), getTcmb()]);
+  if (live.status !== 'fulfilled' && tcmb.status !== 'fulfilled') throw live.reason;
+  return {
+    anlik: live.status === 'fulfilled' ? live.value : null,
+    merkez_bankasi: tcmb.status === 'fulfilled' ? tcmb.value : null,
+    not: 'Anlık fiyatlar piyasa fiyatıdır; Merkez Bankası kuru günde bir kez (15.30) açıklanır.',
+  };
 }
 
 // ---------- Wikipedia ----------
@@ -254,4 +354,4 @@ async function getNews({ categories, exclude, limit } = {}) {
   };
 }
 
-module.exports = { getWeather, getMarkets, wikiLookup, getNews, parseTcmb, parseFeed, wmo };
+module.exports = { getWeather, getForecast, resolvePlace, getMarkets, getLiveRates, getTcmb, wikiLookup, getNews, parseTcmb, parseFeed, wmo };

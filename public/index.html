@@ -6,6 +6,7 @@
   <title>JARVIS</title>
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body data-state="uyku">
@@ -57,7 +58,7 @@
       <ul id="sys-apps" class="apps"></ul>
     </div>
 
-    <section class="blk blk-timer">
+    <section id="timer-ring" class="blk blk-timer" role="button" tabindex="0" title="Dokun: zamanlayıcıyı iptal et / kronometreyi başlat-durdur">
       <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
         <circle cx="60" cy="60" r="52" class="ring-track"/>
         <circle id="timer-arc" cx="60" cy="60" r="52" class="ring-arc"/>
@@ -78,7 +79,7 @@
 
   <!-- Sağ sütun -->
   <aside class="col col-right" aria-label="Hava, döviz ve harita">
-    <section class="blk card weather">
+    <section id="weather-card" class="blk card weather clickable" role="button" tabindex="0" title="Tıklayın: 24 saatlik ve 7 günlük tahmin">
       <div class="w-top">
         <span id="w-temp" class="w-temp">–°</span>
         <div class="w-place">
@@ -99,15 +100,15 @@
 
     <section class="blk fx">
       <div class="lbl">DÖVİZ</div>
-      <div class="fx-row"><span>USD</span><b id="fx-usd">–</b></div>
-      <div class="fx-row"><span>EUR</span><b id="fx-eur">–</b></div>
+      <div id="fx-list" class="fx-list"></div>
       <svg id="fx-spark" class="spark" viewBox="0 0 200 40" preserveAspectRatio="none" aria-hidden="true"></svg>
       <div id="fx-date" class="sub"></div>
       <div id="fx-error" class="data-error" hidden></div>
     </section>
 
     <section class="blk card mapbox">
-      <svg id="home-map" class="home-map" viewBox="0 0 600 260" aria-hidden="true"></svg>
+      <div id="home-map" class="home-map"></div>
+      <button id="map-expand" type="button" class="map-expand" title="Büyük harita" aria-label="Büyük harita">⛶</button>
       <div id="map-coord" class="map-coord"></div>
     </section>
     <div class="lbl">HARİTA</div>
@@ -142,6 +143,31 @@
       <button id="new-chat-btn" type="button" class="act act-icon" title="Yeni sohbet" aria-label="Yeni sohbet">↺</button>
       <button id="sleep-btn" type="button" class="act act-icon" title="Uyut (Esc)" aria-label="Uyut">☾</button>
       <button id="quit-btn" type="button" class="act" title="Kapat">⏻ KAPAT</button>
+    </div>
+  </div>
+
+  <div id="map-modal" class="modal" role="dialog" aria-labelledby="map-title" hidden>
+    <div class="modal-box wide-box">
+      <div class="modal-head">
+        <h2 id="map-title">Harita</h2>
+        <button id="map-close" type="button" class="act">KAPAT</button>
+      </div>
+      <div id="big-map" class="big-map"></div>
+      <p class="help">Fareyle sürükleyin, tekerlekle yakınlaştırın. "Jarvis, haritada Paris'i göster" diyebilirsiniz.</p>
+    </div>
+  </div>
+
+  <div id="wx-modal" class="modal" role="dialog" aria-labelledby="wx-title" hidden>
+    <div class="modal-box wide-box">
+      <div class="modal-head">
+        <h2 id="wx-title">Hava durumu</h2>
+        <button id="wx-close" type="button" class="act">KAPAT</button>
+      </div>
+      <div class="lbl">ÖNÜMÜZDEKİ 24 SAAT</div>
+      <svg id="wx-hourly" class="wx-hourly" viewBox="0 0 720 150" role="img" aria-label="24 saatlik sıcaklık"></svg>
+      <div class="lbl">7 GÜN</div>
+      <div id="wx-days" class="wx-days"></div>
+      <p id="wx-msg" class="help"></p>
     </div>
   </div>
 
@@ -186,7 +212,8 @@
         <label class="field">API anahtarı
           <input id="set-xi-key" type="password" autocomplete="off" spellcheck="false" placeholder="ElevenLabs anahtarı">
         </label>
-        <p class="help">elevenlabs.io → sol alttaki profil → <b>API Keys</b> → <b>Create</b> → kopyala → buraya yapıştırın.</p>
+        <p class="help">elevenlabs.io → sol alttaki profil → <b>API Keys</b> → <b>Create</b> → izinlerden <b>Text to Speech</b>, <b>Speech to Text</b> ve <b>Voices</b>'u açın → kopyala → buraya yapıştırın.</p>
+        <p id="xi-status" class="xi-status"></p>
         <button id="set-xi-load" type="button" class="wide">1) Anahtarı kaydet ve seslerimi getir</button>
         <label class="field">2) Ses
           <select id="set-voice"><option value="">Önce seslerinizi getirin</option></select>
@@ -237,6 +264,7 @@
   </div>
 
   <script src="vendor/lucide.min.js"></script>
+  <script src="vendor/leaflet/leaflet.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>
