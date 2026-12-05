@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
 const data = require('./data-tools');
+const contacts = require('./contacts');
 
 const IS_WIN = process.platform === 'win32';
 let APPS_FILE = null; // setAppsFile ile ayarlanır (kullanıcının ayar klasörü)
@@ -139,12 +140,38 @@ function toolDefinitions() {
     },
     {
       name: 'show_map',
-      description: 'Ekrandaki dünya haritasında bir yeri gösterir: şehir, ülke, ilçe veya yer adı. Kullanıcı "haritada X\'i göster", "X nerede" gibi bir şey dediğinde kullan.',
+      description: 'Ekrandaki dünya haritasında bir yeri gösterir: ülke, şehir, ilçe, mahalle, sokak, cadde ya da bina/mekân adı (OpenStreetMap). Konum, adres ve "X nerede", "haritada göster" sorularında HER ZAMAN bunu kullan; sahne haritası değil. Mahalle/sokak için ilçe ve şehri de ekle.',
       eager_input_streaming: true,
       input_schema: {
         type: 'object',
-        properties: { place: { type: 'string', description: 'Yer adı, ör. "Paris" veya "Kapadokya"' } },
+        properties: { place: { type: 'string', description: 'Yer adı; ayrıntılı adreste virgülle ilçe ve şehir ekle, ör. "Yenişehir Mahallesi, İzmit, Kocaeli" veya "Galata Kulesi, İstanbul"' } },
         required: ['place'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'find_contact',
+      description: 'Kullanıcının JARVIS rehberinde isimle kişi arar; telefon ve e-posta döner. "X\'in numarası ne", "X\'i bul" gibi isteklerde kullan.',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: { name: { type: 'string', description: 'Kişinin adı ya da adının bir kısmı' } },
+        required: ['name'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'contact_action',
+      description: 'Rehberdeki bir kişiye WhatsApp mesajı penceresi açar, arama başlatır (Telefon Bağlantısı) ya da e-posta taslağı açar. Mesajı göndermez; kullanıcı gönder tuşuna kendisi basar. Önce find_contact ile kişiyi netleştir; birden çok eşleşme varsa kullanıcıya sor.',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Kişinin rehberdeki tam adı' },
+          action: { type: 'string', enum: ['whatsapp', 'ara', 'eposta'] },
+          message: { type: 'string', description: 'WhatsApp veya e-posta için hazır metin (isteğe bağlı)' },
+        },
+        required: ['name', 'action'],
         additionalProperties: false,
       },
     },
@@ -248,9 +275,38 @@ async function runTool(name, input, ctx) {
       return runData(async () => {
         const p = await data.resolvePlace(inp.place);
         if (!p) return { hata: `"${inp.place}" haritada bulunamadı.` };
-        ctx.emit({ t: 'map', lat: p.lat, lon: p.lon, ad: [p.ad, p.ulke].filter(Boolean).join(', ') });
+        ctx.emit({ t: 'map', lat: p.lat, lon: p.lon, zoom: p.zoom || null, ad: [p.ad, p.bolge, p.ulke].filter(Boolean).join(', ') });
         return { gosterildi: p.ad, ulke: p.ulke || null, bolge: p.bolge || null, lat: p.lat, lon: p.lon };
       }, ctx, '🗺️ Haritada aranıyor…');
+    case 'find_contact': {
+      ctx.emit({ t: 'status', v: '📇 Rehberde aranıyor…' });
+      const all = contacts.load();
+      if (!all.length) return { hata: 'Rehber boş. Kullanıcı üstteki REHBER bölümünden kişi ekleyebilir ya da telefonundaki rehberi .vcf dosyası olarak içe aktarabilir.' };
+      const found = contacts.search(inp.name, 5).map(({ ad, telefon, eposta, not }) => ({ ad, telefon, eposta, not }));
+      return found.length ? { kisiler: found } : { hata: `Rehberde "${inp.name}" bulunamadı.` };
+    }
+    case 'contact_action': {
+      const found = contacts.search(inp.name, 3);
+      if (!found.length) return { hata: `Rehberde "${inp.name}" bulunamadı.` };
+      const exact = found.filter((c) => c.ad.toLocaleLowerCase('tr-TR') === String(inp.name).toLocaleLowerCase('tr-TR').trim());
+      if (found.length > 1 && exact.length !== 1) return { hata: 'Birden çok kişi eşleşti, hangisi olduğunu kullanıcıya sor.', adaylar: found.map((c) => c.ad) };
+      const c = exact[0] || found[0];
+      const msg = String(inp.message || '').slice(0, 1000);
+      let url;
+      if (inp.action === 'whatsapp') {
+        if (!c.telefon) return { hata: `${c.ad} için telefon numarası yok.` };
+        url = `whatsapp://send?phone=${contacts.intlPhone(c.telefon)}${msg ? '&text=' + encodeURIComponent(msg) : ''}`;
+      } else if (inp.action === 'ara') {
+        if (!c.telefon) return { hata: `${c.ad} için telefon numarası yok.` };
+        url = `tel:+${contacts.intlPhone(c.telefon)}`;
+      } else if (inp.action === 'eposta') {
+        if (!c.eposta) return { hata: `${c.ad} için e-posta adresi yok.` };
+        url = `mailto:${encodeURIComponent(c.eposta)}${msg ? '?body=' + encodeURIComponent(msg) : ''}`;
+      } else return { hata: 'Geçersiz işlem.' };
+      ctx.emit({ t: 'status', v: `📇 ${c.ad}: ${inp.action === 'whatsapp' ? 'WhatsApp açılıyor' : inp.action === 'ara' ? 'arama başlatılıyor' : 'e-posta açılıyor'}…` });
+      openUrl(url);
+      return { result: `${c.ad} için ${inp.action} açıldı. Gönderme işini kullanıcı yapar.` };
+    }
     case 'get_news':
       return runData(() => data.getNews({ categories: inp.categories, exclude: inp.exclude_categories, limit: inp.limit }), ctx, '📰 Haber kaynakları taranıyor…');
     case 'open_url': {
@@ -291,4 +347,4 @@ async function runTool(name, input, ctx) {
   }
 }
 
-module.exports = { toolDefinitions, runTool, setAppsFile, DEFAULT_APPS };
+module.exports = { toolDefinitions, runTool, setAppsFile, DEFAULT_APPS, openUrl };

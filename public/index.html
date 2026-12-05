@@ -22,6 +22,7 @@
       <button id="ind-mic" class="ind ind-btn ind-toggle" type="button" title="Tıklayın: mikrofonu aç / kapat"><i class="dot"></i>MİKROFON <b>KAPALI</b></button>
       <span id="ind-voice" class="ind"><i class="dot"></i>SES <b>—</b></span>
       <span id="ind-brain" class="ind"><i class="dot"></i>BEYİN <b>—</b></span>
+      <button id="contacts-btn" class="ind ind-btn" type="button">REHBER</button>
       <button id="settings-btn" class="ind ind-btn" type="button">AYARLAR</button>
       <span id="top-time" class="top-time">--:--</span>
     </nav>
@@ -29,7 +30,7 @@
 
   <!-- Sol sütun -->
   <aside class="col col-left" aria-label="Zaman ve sistem">
-    <section class="blk blk-clock">
+    <section id="clock-card" class="blk blk-clock clickable" role="button" tabindex="0" title="Tıklayın: takvim ve dünya saatleri">
       <svg class="ring" viewBox="0 0 120 120" aria-hidden="true">
         <circle cx="60" cy="60" r="52" class="ring-track"/>
         <circle id="clock-arc" cx="60" cy="60" r="52" class="ring-arc ring-arc-warm"/>
@@ -135,6 +136,7 @@
   <div id="panel" class="bottombar" hidden>
     <form id="ask-form" class="ask" autocomplete="off">
       <button id="mic-btn" type="button" class="mic-btn" title="Konuş (Boşluk)" aria-label="Konuş">◉</button>
+      <button id="cam-btn" type="button" class="mic-btn shot-btn" title="Kamerayla Jarvis'e göster (ya da &quot;kameraya bak&quot; deyin)" aria-label="Kamera">🎥</button>
       <button id="shot-btn" type="button" class="mic-btn shot-btn" title="Ekran görüntüsünü Jarvis'e göster (ya da Ctrl+V ile resim yapıştırın)" aria-label="Ekran görüntüsü">📷</button>
       <span id="attach-chip" class="attach-chip" hidden></span>
       <span class="prompt">›</span>
@@ -210,6 +212,44 @@
         <button id="sys-close" type="button" class="act">KAPAT</button>
       </div>
       <dl id="sys-info" class="sys-info"></dl>
+    </div>
+  </div>
+
+  <div id="clock-modal" class="modal" role="dialog" aria-labelledby="clock-title" hidden>
+    <div class="modal-box wide-box">
+      <div class="modal-head">
+        <h2 id="clock-title">Zaman</h2>
+        <button id="clock-close" type="button" class="act">KAPAT</button>
+      </div>
+      <div class="clock-top">
+        <div><div id="ck-time" class="ck-time">--:--:--</div><div id="ck-date" class="sub"></div><div id="ck-sun" class="sub"></div></div>
+        <div id="ck-world" class="ck-world"></div>
+      </div>
+      <div class="cal-head"><button id="cal-prev" type="button" class="act small">‹</button><b id="cal-title"></b><button id="cal-next" type="button" class="act small">›</button></div>
+      <div id="cal-grid" class="cal-grid"></div>
+    </div>
+  </div>
+
+  <div id="contacts-modal" class="modal" role="dialog" aria-labelledby="contacts-title" hidden>
+    <div class="modal-box wide-box">
+      <div class="modal-head">
+        <h2 id="contacts-title">Rehber</h2>
+        <button id="contacts-close" type="button" class="act">KAPAT</button>
+      </div>
+      <p class="help">Kişiler yalnızca bu bilgisayarda saklanır. "Ahmet'e WhatsApp'tan geliyorum yaz" ya da "annemin numarası ne" diyebilirsiniz; mesajı gönder tuşuna siz basarsınız.</p>
+      <form id="ct-form" class="ct-form" autocomplete="off">
+        <input id="ct-name" type="text" maxlength="80" placeholder="İsim" aria-label="İsim">
+        <input id="ct-phone" type="tel" maxlength="30" placeholder="Telefon (0532…)" aria-label="Telefon">
+        <input id="ct-mail" type="email" maxlength="120" placeholder="E-posta (isteğe bağlı)" aria-label="E-posta">
+        <button type="submit" class="act act-key">EKLE</button>
+      </form>
+      <div class="ct-tools">
+        <input id="ct-q" type="search" placeholder="Rehberde ara…" aria-label="Rehberde ara">
+        <label class="act small ct-import">📥 TELEFON REHBERİNİ İÇE AKTAR (.vcf)<input id="ct-file" type="file" accept=".vcf,text/vcard" hidden></label>
+      </div>
+      <p id="ct-msg" class="help"></p>
+      <ul id="ct-list" class="ct-list"></ul>
+      <p class="help">Telefon rehberini almak için: Android'de <b>Kişiler → Ayarlar → Dışa aktar</b>, iPhone'da <b>iCloud.com → Kişiler → Dışa aktar</b> ya da <b>contacts.google.com → Dışa aktar → vCard</b>. Çıkan .vcf dosyasını buraya sürükleyin.</p>
     </div>
   </div>
 

@@ -328,7 +328,7 @@ async function handleUserText(text, my) {
         addTimer(ev.seconds, ev.label);
         break;
       case 'map':
-        openMap({ lat: ev.lat, lon: ev.lon, ad: ev.ad });
+        openMap({ lat: ev.lat, lon: ev.lon, ad: ev.ad, zoom: ev.zoom });
         break;
       case 'visual': {
         const v = ev.v;
@@ -347,7 +347,12 @@ async function handleUserText(text, my) {
 
   try {
     let images = takeAttachments();
-    if (!images.length && SCREEN_RE.test(text)) {
+    if (!images.length && CAMERA_RE.test(text)) {
+      setActivity('🎥 Kameradan görüntü alınıyor…');
+      const shot = await captureCamera().catch((err) => { showNotice('Kamera açılamadı: ' + errorMessage(err)); return null; });
+      if (my !== session) return;
+      if (shot) images = [shot];
+    } else if (!images.length && SCREEN_RE.test(text)) {
       setActivity('📷 Ekran görüntüsü alınıyor…');
       const shot = await captureScreen().catch(() => null);
       if (my !== session) return;
@@ -378,8 +383,14 @@ function onTalkKey() {
   else listenTurn();                           // uyandır ya da sözü kes
 }
 
+// Çift alkış: uykudaysa uyandırır; konuşuyor, düşünüyor ya da dinliyorsa susturup uyutur.
 engine.onDoubleClap = () => {
-  if (state === 'uyku') wake();
+  if (micOff) return;
+  if (state === 'uyku') { wake(); return; }
+  goSleep();
+  setBot('');
+  setYou('');
+  showNotice('👏 Durduruldu. Tekrar çift alkışla uyandırabilirsiniz.');
 };
 
 sleepBtn.addEventListener('click', goSleep);
@@ -395,8 +406,8 @@ const anyModalOpen = () => Boolean(document.querySelector('.modal:not([hidden])'
 $('orb').addEventListener('click', () => { if (overlay.hidden && confirmBox.hidden && !anyModalOpen()) onTalkKey(); });
 
 document.addEventListener('keydown', (e) => {
-  if (!$('map-modal').hidden || !$('wx-modal').hidden || !$('fx-modal').hidden || !$('sys-modal').hidden) {
-    if (e.key === 'Escape') { closeMap(); closeWeather(); closeFx(); closeSys(); }
+  if (['map-modal', 'wx-modal', 'fx-modal', 'sys-modal', 'clock-modal', 'contacts-modal'].some((id) => !$(id).hidden)) {
+    if (e.key === 'Escape') { closeMap(); closeWeather(); closeFx(); closeSys(); closeClock(); closeContacts(); }
     return;
   }
   if (!settingsBox.hidden) {
@@ -882,7 +893,19 @@ async function refreshSystem() {
       name.textContent = a.ad;
       const t = document.createElement('span');
       t.textContent = a.baslik;
-      li.append(ic, name, t);
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'app-x';
+      x.title = `${a.ad} uygulamasını kapat`;
+      x.setAttribute('aria-label', x.title);
+      x.textContent = '✕';
+      x.addEventListener('click', (e) => {
+        e.stopPropagation();
+        li.style.opacity = '0.35';
+        fetch('/api/apps/close', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: a.pid }) })
+          .then(() => setTimeout(refreshSystem, 1500)).catch(() => {});
+      });
+      li.append(ic, name, t, x);
       li.addEventListener('click', () => {
         fetch('/api/apps/focus', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: a.pid }) }).catch(() => {});
       });
@@ -1262,7 +1285,9 @@ function selectPlace(p, fly = true) {
   $('map-title').textContent = `Harita · ${p.ad}${p.ulke ? ', ' + p.ulke : ''}`;
   $('map-sel').textContent = `Seçilen: ${p.ad}${p.ulke ? ', ' + p.ulke : ''} · ${p.lat.toFixed(3)}°, ${p.lon.toFixed(3)}°`;
   $('map-sethome').hidden = false;
-  if (fly) bigMap.flyTo([p.lat, p.lon], Math.max(bigMap.getZoom(), 9), { duration: 1.2 });
+  if (!fly) return;
+  if (!bigMap._loaded) bigMap.setView([p.lat, p.lon], p.zoom || 9); // harita ilk kez açılıyor
+  else bigMap.flyTo([p.lat, p.lon], p.zoom || Math.max(bigMap.getZoom() || 9, 9), { duration: 1.2 });
 }
 
 function openMap(target) {
@@ -1283,7 +1308,7 @@ function openMap(target) {
       bigHome = pin(bigMap, homeLatLng, homeName || 'Ev');
     }
     if (target) {
-      selectPlace({ ad: target.ad, lat: target.lat, lon: target.lon });
+      selectPlace({ ad: target.ad, lat: target.lat, lon: target.lon, zoom: target.zoom });
     } else {
       $('map-title').textContent = 'Harita';
       $('map-sethome').hidden = !selected;
@@ -1458,6 +1483,23 @@ setInterval(async () => {
 
 // ---------- Ekran görüntüsü / resim ekleme ----------
 const SCREEN_RE = /ekran(a|ı|ımı|ıma|da|daki)?\s*(bak|gör|ne var|incele|oku)|ekran görüntüsü/i;
+const CAMERA_RE = /kamera(ya|dan)\s*bak|kamerayı aç|kameradan|kamerada ne|beni görüyor musun|beni gör|bana bak|elimdeki|şuna bak|bunu gör/i;
+
+// Kameradan tek kare alır (kamera ışığı yalnızca bu birkaç yüz milisaniye yanar).
+async function captureCamera() {
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+  try {
+    const v = document.createElement('video');
+    v.muted = true;
+    v.playsInline = true;
+    v.srcObject = stream;
+    await v.play();
+    await new Promise((r) => setTimeout(r, 700)); // pozlama otursun
+    return await toJpeg(v, v.videoWidth, v.videoHeight);
+  } finally {
+    stream.getTracks().forEach((t) => t.stop());
+  }
+}
 let attachments = [];
 function updateChip() {
   const chip = $('attach-chip');
@@ -1524,7 +1566,10 @@ document.addEventListener('paste', (e) => {
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
-  [...(e.dataTransfer ? e.dataTransfer.files : [])].forEach((f) => addImageBlob(f));
+  [...(e.dataTransfer ? e.dataTransfer.files : [])].forEach((f) => {
+    if (/\.vcf$/i.test(f.name) || /vcard/i.test(f.type)) importVcfFile(f);
+    else addImageBlob(f);
+  });
 });
 
 // ---------- Mikrofon aç / kapat (üst şerit) ----------
@@ -1546,4 +1591,142 @@ $('ind-mic').addEventListener('click', async () => {
     }
   }
   updateIndicators(null);
+});
+
+$('cam-btn').addEventListener('click', async () => {
+  try {
+    attachments.push(await captureCamera());
+    updateChip();
+    askText.placeholder = 'KAMERA GÖRÜNTÜSÜ HAZIR: SORUNUZU YAZIN YA DA SÖYLEYİN';
+    askText.focus();
+  } catch (err) {
+    showNotice('Kamera açılamadı: ' + errorMessage(err));
+  }
+});
+
+// ---------- Saat penceresi: takvim, dünya saatleri, gün doğumu ----------
+const WORLD = [['İstanbul', 'Europe/Istanbul'], ['Londra', 'Europe/London'], ['New York', 'America/New_York'], ['Dubai', 'Asia/Dubai'], ['Tokyo', 'Asia/Tokyo'], ['Berlin', 'Europe/Berlin']];
+let calMonth = null;
+let clockTimer = 0;
+function tickBigClock() {
+  const now = new Date();
+  $('ck-time').textContent = now.toLocaleTimeString('tr-TR');
+  $('ck-date').textContent = now.toLocaleDateString('tr-TR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  $('ck-world').replaceChildren(...WORLD.map(([name, tz]) => {
+    const d = document.createElement('div');
+    const n = document.createElement('span');
+    n.textContent = name;
+    const t = document.createElement('b');
+    t.textContent = now.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', timeZone: tz });
+    d.append(n, t);
+    return d;
+  }));
+}
+function renderCalendar() {
+  const today = new Date();
+  const y = calMonth.getFullYear();
+  const m = calMonth.getMonth();
+  $('cal-title').textContent = calMonth.toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
+  const first = (new Date(y, m, 1).getDay() + 6) % 7; // Pazartesi = 0
+  const days = new Date(y, m + 1, 0).getDate();
+  const cells = ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'].map((d) => Object.assign(document.createElement('span'), { className: 'cal-dow', textContent: d }));
+  for (let i = 0; i < first; i++) cells.push(document.createElement('span'));
+  for (let d = 1; d <= days; d++) {
+    const c = document.createElement('span');
+    c.textContent = String(d);
+    const wd = (first + d - 1) % 7;
+    if (wd >= 5) c.className = 'we';
+    if (d === today.getDate() && m === today.getMonth() && y === today.getFullYear()) c.className += ' today';
+    cells.push(c);
+  }
+  $('cal-grid').replaceChildren(...cells);
+}
+async function openClock() {
+  $('clock-modal').hidden = false;
+  calMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  renderCalendar();
+  tickBigClock();
+  clearInterval(clockTimer);
+  clockTimer = setInterval(tickBigClock, 1000);
+  $('ck-sun').textContent = '';
+  try {
+    const f = await (await fetch('/api/forecast')).json();
+    const g = f.gunler && f.gunler[0];
+    if (g && g.gun_dogumu) $('ck-sun').textContent = `${f.sehir}: gün doğumu ${g.gun_dogumu} · gün batımı ${g.gun_batimi}`;
+  } catch { /* yok say */ }
+}
+const closeClock = () => { $('clock-modal').hidden = true; clearInterval(clockTimer); };
+$('clock-card').addEventListener('click', openClock);
+$('clock-card').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openClock(); } });
+$('hud-date').addEventListener('click', openClock);
+$('top-time').addEventListener('click', openClock);
+$('clock-close').addEventListener('click', closeClock);
+$('cal-prev').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() - 1, 1); renderCalendar(); });
+$('cal-next').addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + 1, 1); renderCalendar(); });
+
+// ---------- Rehber ----------
+let contactList = [];
+function ctMsg(t) { $('ct-msg').textContent = t || ''; }
+function renderContacts() {
+  const q = $('ct-q').value.trim().toLocaleLowerCase('tr-TR');
+  const list = contactList.filter((c) => !q || c.ad.toLocaleLowerCase('tr-TR').includes(q) || c.telefon.includes(q));
+  $('contacts-title').textContent = `Rehber · ${contactList.length} kişi`;
+  $('ct-list').replaceChildren(...list.slice(0, 300).map((c) => {
+    const li = document.createElement('li');
+    const n = document.createElement('b');
+    n.textContent = c.ad;
+    const d = document.createElement('span');
+    d.textContent = [c.telefon, c.eposta].filter(Boolean).join(' · ');
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'app-x';
+    del.title = 'Sil';
+    del.textContent = '✕';
+    del.addEventListener('click', async () => {
+      if (!window.confirm(`${c.ad} rehberden silinsin mi?`)) return;
+      await fetch('/api/contacts/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: c.id }) });
+      loadContacts();
+    });
+    li.append(n, d, del);
+    return li;
+  }));
+  if (!contactList.length) ctMsg('Rehber boş. Yukarıdan kişi ekleyin ya da telefon rehberinizi .vcf olarak içe aktarın.');
+}
+async function loadContacts() {
+  try { contactList = (await (await fetch('/api/contacts')).json()).kisiler || []; } catch { contactList = []; }
+  renderContacts();
+}
+async function importVcfFile(file) {
+  if (!file) return;
+  if ($('contacts-modal').hidden) openContacts();
+  ctMsg('İçe aktarılıyor…');
+  try {
+    const r = await fetch('/api/contacts/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ vcf: await file.text() }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.message);
+    ctMsg(`✓ ${j.eklenen} kişi eklendi (toplam ${j.toplam}).`);
+    loadContacts();
+  } catch (err) {
+    ctMsg(err.message || 'İçe aktarılamadı.');
+  }
+}
+function openContacts() { $('contacts-modal').hidden = false; ctMsg(''); loadContacts(); }
+const closeContacts = () => { $('contacts-modal').hidden = true; };
+$('contacts-btn').addEventListener('click', openContacts);
+$('contacts-close').addEventListener('click', closeContacts);
+$('ct-q').addEventListener('input', renderContacts);
+$('ct-file').addEventListener('change', (e) => { importVcfFile(e.target.files[0]); e.target.value = ''; });
+$('ct-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    const r = await fetch('/api/contacts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ad: $('ct-name').value, telefon: $('ct-phone').value, eposta: $('ct-mail').value }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.message);
+    ['ct-name', 'ct-phone', 'ct-mail'].forEach((id) => { $(id).value = ''; });
+    ctMsg(`✓ ${j.kisi.ad} eklendi.`);
+    loadContacts();
+  } catch (err) {
+    ctMsg(err.message || 'Eklenemedi.');
+  }
 });

@@ -11,6 +11,7 @@ const express = require('express');
 const AnthropicModule = require('@anthropic-ai/sdk');
 const fs = require('fs');
 const { toolDefinitions, runTool, setAppsFile } = require('./tools');
+const contacts = require('./contacts');
 const { createSceneFilter, CITIES } = require('./scenes');
 const data = require('./data-tools');
 
@@ -35,7 +36,10 @@ class RefusalError extends Error {}
 class AbortedError extends Error {}
 
 function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null, port = 0, getIcon = null, version = '' }) {
-  if (appsFile) setAppsFile(appsFile);
+  if (appsFile) {
+    setAppsFile(appsFile);
+    contacts.setContactsFile(path.join(path.dirname(appsFile), 'kisiler.json'));
+  }
   if (cacheDir) { try { fs.mkdirSync(cacheDir, { recursive: true }); } catch { cacheDir = null; } }
 
   const app = express();
@@ -296,6 +300,30 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       mimari: os.arch(),
       jarvis: version || null,
     });
+  });
+
+  // ---------- Rehber (yalnızca bu bilgisayarda) ----------
+  app.get('/api/contacts', (req, res) => res.json({ kisiler: contacts.load() }));
+  app.post('/api/contacts', (req, res) => {
+    try { res.json({ ok: true, kisi: contacts.add(req.body || {}) }); } catch (err) { res.status(400).json({ message: err.message }); }
+  });
+  app.post('/api/contacts/delete', (req, res) => res.json({ ok: contacts.remove(String((req.body || {}).id || '')) > 0 }));
+  app.post('/api/contacts/import', (req, res) => {
+    const vcf = String((req.body || {}).vcf || '');
+    if (!/BEGIN:VCARD/i.test(vcf)) return res.status(400).json({ message: 'Bu bir vCard (.vcf) dosyası değil.' });
+    try { res.json({ ok: true, ...contacts.importVcf(vcf) }); } catch (err) { res.status(500).json({ message: err.message }); }
+  });
+
+  // Açık bir uygulamayı kapatır (pencereye "kapat" der; kaydedilmemiş iş varsa uygulama kendisi sorar).
+  app.post('/api/apps/close', (req, res) => {
+    const pid = Number(req.body && req.body.pid);
+    if (process.platform !== 'win32' || !openApps.list.some((a) => a.pid === pid)) return res.status(400).json({ ok: false });
+    const ps = `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { [void]$p.CloseMainWindow() }`;
+    require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 5000 }, () => {
+      openApps.at = 0; // listeyi hemen yenile
+    });
+    openApps.list = openApps.list.filter((a) => a.pid !== pid);
+    res.json({ ok: true });
   });
 
   // Açık uygulamalardan birini öne getirir (Windows).
@@ -766,7 +794,7 @@ Her cevapta en az bir görsel olsun; kısa sohbette bir "ikon" yeterli. Görsel 
 - {"tip":"kart","baslik":"...","maddeler":[{"ikon":"sun","metin":"..."}]}  (2-5 madde)
 - {"tip":"sayi","deger":3.2,"birim":"%","etiket":"...","yon":"yukari|asagi|sabit","kaynak":"..."}
 - {"tip":"grafik","baslik":"...","seri":[{"etiket":"02.12","deger":41.9}],"birim":"₺","kaynak":"..."}  (en az 3 nokta)
-- {"tip":"harita","sehirler":["İzmir"],"etiket":"..."}  (Türkiye haritasında nokta)
+- {"tip":"harita","sehirler":["İzmir"],"etiket":"..."}  (Türkiye il istatistiği için; konum/adres göstermek için değil, onun için show_map)
 - {"tip":"liste","baslik":"...","maddeler":["...","..."]}
 - {"tip":"adimlar","baslik":"...","maddeler":["...","..."]}  ("nasıl yapılır" soruları)
 - {"tip":"baslik","kategori":"ekonomi","metin":"haber başlığı","kaynaklar":["BBC Türkçe"]}
@@ -776,7 +804,7 @@ Her cevapta en az bir görsel olsun; kısa sohbette bir "ikon" yeterli. Görsel 
 Doğruluk: "sayi", "grafik" ve "harita"daki her rakam ve şehir araç çıktısında birebir geçmeli; yuvarlama ya da kendi bilgin yasak. Araçta veri yoksa o görseli kullanma. Kurallara uymayan görsel ekrana çıkmaz.
 
 # Araçlar
-- get_weather: hava soruları (şehir verilmezse kullanıcının şehri: ${cfg('homeCity')}). get_markets: döviz. wiki_lookup: kişi, yer, kurum, kavram; sayısal sorularda önce "sayi" sonra "kisi_yer" sahnesi. get_news: haberler. show_map: ekrandaki dünya haritasında bir yeri gösterir; "X nerede" sorularında kullan.
+- get_weather: hava soruları (şehir verilmezse kullanıcının şehri: ${cfg('homeCity')}). get_markets: döviz. wiki_lookup: kişi, yer, kurum, kavram; sayısal sorularda önce "sayi" sonra "kisi_yer" sahnesi. get_news: haberler. show_map: ekrandaki dünya haritasında ülke, şehir, mahalle, sokak ya da mekân gösterir; her konum/adres sorusunda bunu kullan, bulamazsa daha genel adla (ilçe, şehir) tekrar dene. find_contact ve contact_action: kullanıcının JARVIS rehberi (WhatsApp, arama, e-posta; mesajı kullanıcı gönderir).
 ${web ? '- web_search / web_fetch: diğer güncel bilgiler. Bunlardan gelen rakamları "sayi" veya "grafik" görseline koyma; sesle söyle.' : '- İnternette genel arama kapalı.'}
 - open_url, open_app, set_timer ve run_command ile bilgisayarda iş yapabilirsin. ${cfg('confirmAlways') ? 'run_command her seferinde kullanıcı onayına sunulur.' : 'run_command onaysız çalışır; silme, biçimlendirme gibi geri alınamaz işlerde istek belirsizse önce sesli teyit iste ve yalnızca istenen dosyalara dokun.'}
 - Bir araç kullanmadan önce tek kısa cümle söyleyebilirsin; bitince sonucu kısaca bildir.

@@ -16,6 +16,7 @@ const URLS = {
   wiki: process.env.JARVIS_TEST_WIKI_URL || 'https://tr.wikipedia.org',
   binance: process.env.JARVIS_TEST_BINANCE_URL || 'https://api.binance.com',
   erapi: process.env.JARVIS_TEST_ERAPI_URL || 'https://open.er-api.com',
+  nominatim: process.env.JARVIS_TEST_NOMINATIM_URL || 'https://nominatim.openstreetmap.org',
 };
 const { lookupPlace } = require('./places');
 
@@ -70,11 +71,14 @@ async function searchPlaces(name) {
   const rank = (r) => ({ PPLC: 4, PPLA: 3, PPLA2: 2, PPL: 1 }[r.feature_code] || 0);
   const sorted = list.slice().sort((a, b) => (rank(b) - rank(a)) || ((b.population || 0) - (a.population || 0)));
   for (const r of sorted) {
-    if (out.length >= 8) break;
+    if (out.length >= 5) break;
     if (out.some((o) => Math.abs(o.lat - r.latitude) < 0.05 && Math.abs(o.lon - r.longitude) < 0.05)) continue;
     out.push({ ad: r.name, bolge: r.admin1 || '', ulke: r.country || '', lat: r.latitude, lon: r.longitude });
   }
-  return out;
+  // Mahalle, sokak ve yapılar için OpenStreetMap (ayrıntılı adreste en üste)
+  const osm = await nominatimSearch(q, 6).catch(() => []);
+  const fresh = osm.filter((p) => !out.some((o) => Math.abs(o.lat - p.lat) < 0.002 && Math.abs(o.lon - p.lon) < 0.002));
+  return (DETAIL_RE.test(q) ? [...fresh, ...out] : [...out, ...fresh]).slice(0, 10);
 }
 
 // ---------- Hava (Open-Meteo) ----------
@@ -93,11 +97,43 @@ const WMO = {
 const wmo = (code) => WMO[code] || ['bilinmiyor', 'cloud'];
 
 // Yer adını koordinata çevirir: önce Türkiye il/ilçe tablosu, sonra Open-Meteo (en uygun sonuç).
+// ---------- Ayrıntılı adres arama (OpenStreetMap Nominatim): mahalle, sokak, yapı ----------
+// Kullanım kuralı gereği saniyede en fazla bir istek ve sonuçlar önbellekte tutulur.
+let lastNominatim = 0;
+const DETAIL_RE = /mahalle|mah\.|sokak|sok\.|cadde|cad\.|bulvar|köy|mevki|site|apartman|park|meydan|kulesi|camii|müze|üniversite|hastane|havaliman|istasyon|,/i;
+function zoomForRank(rank) {
+  const r = Number(rank) || 16;
+  return r <= 4 ? 5 : r <= 8 ? 6 : r <= 12 ? 8 : r <= 16 ? 11 : r <= 20 ? 14 : r <= 25 ? 15 : 17;
+}
+async function nominatimSearch(q, limit = 6) {
+  return cached(`osm:${limit}:${q.toLocaleLowerCase('tr-TR')}`, 24 * 3600_000, async () => {
+    const wait = 1100 - (Date.now() - lastNominatim);
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastNominatim = Date.now();
+    const u = `${URLS.nominatim}/search?format=jsonv2&addressdetails=1&limit=${limit}&accept-language=tr&q=${encodeURIComponent(q)}`;
+    const r = await fetch(u, { headers: { 'User-Agent': 'JARVIS-masaustu-asistani/2.7', Accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`adres araması HTTP ${r.status}`);
+    const list = await r.json();
+    return (Array.isArray(list) ? list : []).map((x) => {
+      const a = x.address || {};
+      const ad = x.name || String(x.display_name || '').split(',')[0];
+      const bolge = [a.suburb || a.neighbourhood || a.quarter, a.town || a.city_district || a.county, a.city || a.province || a.state]
+        .filter((v) => v && v !== ad).filter((v, i, arr) => arr.indexOf(v) === i).slice(0, 2).join(', ');
+      return { ad, bolge, ulke: a.country || '', lat: Number(x.lat), lon: Number(x.lon), zoom: zoomForRank(x.place_rank) };
+    }).filter((p) => p.ad && Number.isFinite(p.lat) && Number.isFinite(p.lon));
+  });
+}
+
 async function resolvePlace(name) {
   const q = String(name || '').trim() || 'İstanbul';
   const hit = lookupPlace(q);
   if (hit) return { ad: hit.ad, ulke: 'Türkiye', lat: hit.lat, lon: hit.lon };
-  return cached('yer:' + q.toLocaleLowerCase('tr-TR'), 24 * 3600_000, async () => {
+  // Mahalle, sokak, yapı gibi ayrıntılı adresler doğrudan OpenStreetMap'te aranır.
+  if (DETAIL_RE.test(q)) {
+    const d = await nominatimSearch(q, 1).catch(() => []);
+    if (d[0]) return d[0];
+  }
+  const found = await cached('yer:' + q.toLocaleLowerCase('tr-TR'), 24 * 3600_000, async () => {
     const g = JSON.parse(await fetchText(`${URLS.geocode}?name=${encodeURIComponent(q)}&count=10&language=tr&format=json`));
     const list = g && Array.isArray(g.results) ? g.results : [];
     if (!list.length) return null;
@@ -107,6 +143,9 @@ async function resolvePlace(name) {
     const r = list[0];
     return { ad: r.name, bolge: r.admin1, ulke: r.country, lat: r.latitude, lon: r.longitude };
   });
+  if (found) return found;
+  const d = await nominatimSearch(q, 1).catch(() => []);
+  return d[0] || null;
 }
 
 const DAYS = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
@@ -117,7 +156,7 @@ async function forecastFor(place, days, hourly) {
     latitude: String(place.lat),
     longitude: String(place.lon),
     current: 'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m',
-    daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+    daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset',
     timezone: 'auto',
     forecast_days: String(days),
   });
@@ -194,6 +233,8 @@ async function getForecast(city) {
           en_yuksek: d.temperature_2m_max ? d.temperature_2m_max[i] : null,
           en_dusuk: d.temperature_2m_min ? d.temperature_2m_min[i] : null,
           yagis: d.precipitation_probability_max ? d.precipitation_probability_max[i] : null,
+          gun_dogumu: d.sunrise ? String(d.sunrise[i] || '').slice(11, 16) : null,
+          gun_batimi: d.sunset ? String(d.sunset[i] || '').slice(11, 16) : null,
         };
       }),
       saatlik: (h.time || []).slice(0, 24).map((t, i) => ({
