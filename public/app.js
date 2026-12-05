@@ -1505,6 +1505,7 @@ function updateChip() {
   const chip = $('attach-chip');
   chip.hidden = attachments.length === 0;
   chip.textContent = attachments.length ? `🖼 ${attachments.length} görüntü eklendi · ✕` : '';
+  if (!attachments.length) askText.placeholder = 'KONUŞ YA DA YAZ'; // eklenti gidince eski yazıya dön
 }
 function takeAttachments() {
   const a = attachments;
