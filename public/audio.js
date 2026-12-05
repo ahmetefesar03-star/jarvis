@@ -11,6 +11,19 @@ export class AudioEngine {
     this.onDoubleClap = null;
     this.onDebug = null;
     this.onEnded = null;
+    this.micId = '';   // seçilen mikrofon (boşsa Windows varsayılanı)
+  }
+
+  // Seçilen mikrofonla açar; o mikrofon yoksa (çıkarılmışsa) varsayılana döner.
+  async _open(audio) {
+    if (this.micId) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({ audio: { ...audio, deviceId: { exact: this.micId } } });
+      } catch (err) {
+        if (!/Overconstrained|NotFound/.test(err.name)) throw err;
+      }
+    }
+    return navigator.mediaDevices.getUserMedia({ audio });
   }
 
   get running() {
@@ -30,13 +43,11 @@ export class AudioEngine {
     }
 
     // Gürültü bastırma / otomatik kazanç alkışları ezer, kapatıyoruz.
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: 1,
-      },
+    this.stream = await this._open({
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: 1,
     });
     const track = this.stream.getAudioTracks()[0];
     if (track) track.addEventListener('ended', () => this.onEnded && this.onEnded());
@@ -73,9 +84,7 @@ export class AudioEngine {
 
     // Konuşma tanıma için ikinci akış: gürültü bastırma + otomatik kazanç açık (alçak sesi de duyar).
     try {
-      this.speechStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-      });
+      this.speechStream = await this._open({ echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 });
       const ssrc = this.ctx.createMediaStreamSource(this.speechStream);
       this.speechAnalyser = this.ctx.createAnalyser();
       this.speechAnalyser.fftSize = 1024;

@@ -27,7 +27,8 @@ export class CloudRecognizer {
     return this.enabled && typeof MediaRecorder !== 'undefined';
   }
 
-  listen(onInterim) {
+  // opts.barge: kullanıcı Jarvis'in sözünü kesti; zaten konuşuyor, beklemeden kaydet.
+  listen(onInterim, opts = {}) {
     return new Promise((resolve, reject) => {
       const stream = this.engine.speechStream || this.engine.stream;
       if (!stream) return reject(Object.assign(new Error('mic'), { code: 'audio-capture' }));
@@ -41,10 +42,10 @@ export class CloudRecognizer {
 
       const chunks = [];
       const t0 = performance.now();
-      let heard = false;
+      let heard = Boolean(opts.barge);
       let aborted = false;
       let finished = false;
-      let base = 1;        // ortam gürültüsü (en düşük seviye)
+      let base = opts.base ?? 1; // ortam gürültüsü (en düşük seviye)
       let above = 0;
       let silentMs = 0;
       let timer = 0;
@@ -77,7 +78,7 @@ export class CloudRecognizer {
         const elapsed = performance.now() - t0;
         // Ortam gürültüsü: ilk 300 ms'nin ve sessiz anların en düşük seviyesi (yavaşça yükselebilir).
         base = lv < base ? lv : base + (lv - base) * 0.002;
-        if (elapsed < 300) return;
+        if (elapsed < 300 && !opts.barge) return;
         const th = Math.min(0.5, Math.max(0.2, base + 0.14));
         if (!heard) {
           if (lv > th) {
@@ -86,14 +87,14 @@ export class CloudRecognizer {
           if (elapsed > 8000) finish();           // hiç konuşulmadı
         } else if (lv < th - 0.05) {
           silentMs += 50;
-          if (silentMs >= 1200) finish();         // sustu
+          if (silentMs >= 1400) finish();         // sustu (düşünürken verilen kısa araları bölmez)
         } else silentMs = 0;
         if (elapsed > 20000) finish();            // en fazla 20 sn
       }, 50);
 
       this.active = { stop: finish, abort: () => { aborted = true; finish(); } };
       rec.start(250);
-      if (onInterim) onInterim('…');
+      if (onInterim) onInterim(opts.barge ? '🎙️ …' : '…');
     });
   }
 

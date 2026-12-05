@@ -326,6 +326,21 @@
       </section>
 
       <section>
+        <h3>Kamera ve mikrofon</h3>
+        <label class="field">Kamera
+          <select id="set-cam"><option value="">Otomatik (çalışan ilk kamera)</option></select>
+        </label>
+        <button id="cam-refresh" type="button" class="wide">Kameraları bul</button>
+        <button id="cam-preview-btn" type="button" class="wide">▶ Kamerayı önizle</button>
+        <video id="cam-preview" class="cam-preview" muted playsinline hidden></video>
+        <label class="field">Mikrofon
+          <select id="set-mic"><option value="">Windows varsayılanı</option></select>
+        </label>
+        <label class="check"><input id="set-barge" type="checkbox" checked> Jarvis konuşurken sözünü kesebileyim (konuşmaya başlayınca susup sizi dinler)</label>
+        <p id="cam-msg" class="test-line"></p>
+      </section>
+
+      <section>
         <h3>Güncelleme</h3>
         <p id="upd-line" class="help">Sürüm bilgisi alınıyor…</p>
         <button id="upd-check" type="button" class="wide">Güncellemeleri denetle</button>

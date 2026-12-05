@@ -255,7 +255,7 @@ async function wake() {
 }
 
 // Dinle → (konuşma varsa) Claude'a sor → seslendir → tekrar dinle. Sessizlikte uyku.
-async function listenTurn() {
+async function listenTurn(opts = {}) {
   cancelAll();
   const my = session;
   if (micOff) {
@@ -273,7 +273,7 @@ async function listenTurn() {
   setYou('…');
   let text;
   try {
-    text = await recognizer.listen((t) => { if (my === session) setYou(t || '…'); });
+    text = await recognizer.listen((t) => { if (my === session) setYou(t || '…'); }, opts);
   } catch (err) {
     if (my !== session) return;
     setYou('');
@@ -635,6 +635,7 @@ async function refreshXiStatus() {
 
 async function openSettings() {
   settingsMessage('');
+  fillDevices();
   refreshXiStatus();
   $('test-claude').textContent = '';
   $('test-xi').textContent = '';
@@ -657,6 +658,7 @@ async function openSettings() {
 }
 
 function closeSettings() {
+  stopPreview();
   settingsBox.hidden = true;
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // Boşluk tuşu tekrar çalışsın
 }
@@ -1485,21 +1487,195 @@ setInterval(async () => {
 const SCREEN_RE = /ekran(a|ı|ımı|ıma|da|daki)?\s*(bak|gör|ne var|incele|oku)|ekran görüntüsü/i;
 const CAMERA_RE = /kamera(ya|dan)\s*bak|kamerayı aç|kameradan|kamerada ne|beni görüyor musun|beni gör|bana bak|elimdeki|şuna bak|bunu gör/i;
 
-// Kameradan tek kare alır (kamera ışığı yalnızca bu birkaç yüz milisaniye yanar).
-async function captureCamera() {
-  const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-  try {
-    const v = document.createElement('video');
-    v.muted = true;
-    v.playsInline = true;
-    v.srcObject = stream;
-    await v.play();
-    await new Promise((r) => setTimeout(r, 700)); // pozlama otursun
-    return await toJpeg(v, v.videoWidth, v.videoHeight);
-  } finally {
-    stream.getTracks().forEach((t) => t.stop());
-  }
+// ---------- Kamera ve mikrofon seçimi (seçim bu bilgisayarda saklanır) ----------
+const CAM_KEY = 'jarvis.cam';
+const MIC_KEY = 'jarvis.mic';
+const BARGE_KEY = 'jarvis.barge';
+const pref = (k, d = '') => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+const setPref = (k, v) => { try { localStorage.setItem(k, v); } catch { /* yok say */ } };
+engine.micId = pref(MIC_KEY);
+
+function cameraError(err) {
+  const n = err && err.name;
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'Kamera izni yok. Windows Ayarlar → Gizlilik ve güvenlik → Kamera → "Kamera erişimi" ve "Masaüstü uygulamalarının kameranıza erişmesine izin verin" açık olmalı.';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'Kamera bulunamadı. Kamerayı takın, sonra AYARLAR → Kamera → "Kameraları bul".';
+  if (n === 'NotReadableError' || n === 'AbortError') return 'Kamera başka bir uygulamada açık (Zoom, Teams, Kamera…). O uygulamayı kapatıp tekrar deneyin.';
+  return (err && err.message) || 'Kamera açılamadı.';
 }
+
+async function listDevices(kind) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return [];
+  return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === kind);
+}
+
+function openCamera(deviceId) {
+  const video = { width: { ideal: 1280 }, height: { ideal: 720 } };
+  if (deviceId) video.deviceId = { exact: deviceId };
+  return navigator.mediaDevices.getUserMedia({ video, audio: false });
+}
+
+// Görüntü simsiyah mı (kapak kapalı, gizlilik düğmesi ya da boş sanal kamera)?
+function isDark(v) {
+  const c = document.createElement('canvas');
+  c.width = 32; c.height = 18;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(v, 0, 0, 32, 18);
+  const d = g.getImageData(0, 0, 32, 18).data;
+  let sum = 0;
+  for (let i = 0; i < d.length; i += 4) sum += d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+  return sum / (d.length / 4) < 10;
+}
+
+async function grabFrame(stream) {
+  const v = document.createElement('video');
+  v.muted = true;
+  v.playsInline = true;
+  v.srcObject = stream;
+  await v.play();
+  await new Promise((r) => setTimeout(r, 700)); // pozlama otursun
+  if (isDark(v)) await new Promise((r) => setTimeout(r, 900)); // bazı kameralar geç açılır
+  return { dark: isDark(v), shot: await toJpeg(v, v.videoWidth, v.videoHeight) };
+}
+
+// Kameradan tek kare alır (kamera ışığı yalnızca bu bir iki saniye yanar).
+// Seçilen kamera yoksa ya da görüntü simsiyahsa sıradaki kamera denenir.
+async function captureCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('Kamera desteklenmiyor.');
+  const chosen = pref(CAM_KEY);
+  const tried = new Set();
+  let lastErr = null;
+  let darkShot = null;
+  const tryOne = async (id) => {
+    tried.add(id);
+    let stream;
+    try { stream = await openCamera(id); } catch (err) { lastErr = err; return null; }
+    try {
+      const realId = (stream.getVideoTracks()[0]?.getSettings() || {}).deviceId;
+      if (realId) tried.add(realId);
+      const r = await grabFrame(stream);
+      if (!r.dark) return r.shot;
+      darkShot = darkShot || r.shot;
+      return null;
+    } finally {
+      stream.getTracks().forEach((t) => t.stop());
+    }
+  };
+  let shot = await tryOne(chosen);
+  if (shot) return shot;
+  for (const d of await listDevices('videoinput').catch(() => [])) {
+    if (!d.deviceId || tried.has(d.deviceId)) continue;
+    shot = await tryOne(d.deviceId);
+    if (shot) {
+      setPref(CAM_KEY, d.deviceId); // çalışan kamerayı hatırla
+      return shot;
+    }
+  }
+  if (darkShot) throw new Error('Kamera görüntüsü simsiyah. Kamera kapağı ya da klavyedeki kamera düğmesi kapalı olabilir, ya da sanal bir kamera seçili: AYARLAR → Kamera bölümünden başka kamera seçin.');
+  throw new Error(cameraError(lastErr));
+}
+
+let previewStream = null;
+function stopPreview() {
+  if (previewStream) previewStream.getTracks().forEach((t) => t.stop());
+  previewStream = null;
+  const v = $('cam-preview');
+  v.srcObject = null;
+  v.hidden = true;
+  $('cam-preview-btn').textContent = '▶ Kamerayı önizle';
+}
+function camMsg(text, kind = '') {
+  const el = $('cam-msg');
+  el.textContent = text;
+  el.className = 'test-line ' + kind;
+}
+
+async function fillDevices() {
+  const camSel = $('set-cam');
+  const micSel = $('set-mic');
+  let cams = await listDevices('videoinput').catch(() => []);
+  // İzin verilmeden kamera adları boş gelir: kısa süre izin alıp tekrar listele.
+  if (cams.length && cams.every((c) => !c.label)) {
+    try { (await openCamera('')).getTracks().forEach((t) => t.stop()); cams = await listDevices('videoinput'); } catch { /* yok say */ }
+  }
+  const mics = await listDevices('audioinput').catch(() => []);
+  const opt = (v, t) => Object.assign(document.createElement('option'), { value: v, textContent: t });
+  camSel.replaceChildren(opt('', 'Otomatik (çalışan ilk kamera)'), ...cams.map((c, i) => opt(c.deviceId, c.label || `Kamera ${i + 1}`)));
+  micSel.replaceChildren(opt('', 'Windows varsayılanı'), ...mics.filter((m) => m.deviceId !== 'default' && m.deviceId !== 'communications')
+    .map((m, i) => opt(m.deviceId, m.label || `Mikrofon ${i + 1}`)));
+  camSel.value = cams.some((c) => c.deviceId === pref(CAM_KEY)) ? pref(CAM_KEY) : '';
+  micSel.value = [...micSel.options].some((o) => o.value === pref(MIC_KEY)) ? pref(MIC_KEY) : '';
+  camMsg(cams.length ? `${cams.length} kamera bulundu.` : 'Hiç kamera bulunamadı. Kamerayı takıp "Kameraları bul"a basın.', cams.length ? 'ok' : 'err');
+}
+
+$('cam-refresh').addEventListener('click', () => { stopPreview(); fillDevices(); });
+$('set-cam').addEventListener('change', (e) => {
+  setPref(CAM_KEY, e.target.value);
+  if (previewStream) { stopPreview(); $('cam-preview-btn').click(); }
+});
+$('cam-preview-btn').addEventListener('click', async () => {
+  if (previewStream) return stopPreview();
+  try {
+    previewStream = await openCamera($('set-cam').value);
+    const v = $('cam-preview');
+    v.srcObject = previewStream;
+    v.hidden = false;
+    await v.play();
+    $('cam-preview-btn').textContent = '■ Önizlemeyi durdur';
+    const label = previewStream.getVideoTracks()[0]?.label || 'Kamera';
+    camMsg(`✓ ${label} çalışıyor.`, 'ok');
+    setTimeout(() => { if (previewStream && isDark(v)) camMsg(`${label} simsiyah görüntü veriyor: kapak/kamera düğmesi kapalı ya da sanal kamera. Listeden başka kamera seçin.`, 'err'); }, 1500);
+  } catch (err) {
+    stopPreview();
+    camMsg(cameraError(err), 'err');
+  }
+});
+$('set-mic').addEventListener('change', async (e) => {
+  setPref(MIC_KEY, e.target.value);
+  engine.micId = e.target.value;
+  if (micOff || !overlay.hidden) return;
+  goSleep();
+  engine.stop();
+  try {
+    await engine.start();
+    engine.setSensitivity(sens.value);
+    camMsg('🎙️ Mikrofon değiştirildi.', 'ok');
+  } catch (err) {
+    camMsg('Mikrofon açılamadı: ' + errorMessage(err), 'err');
+  }
+});
+$('set-barge').checked = pref(BARGE_KEY, '1') === '1';
+$('set-barge').addEventListener('change', (e) => setPref(BARGE_KEY, e.target.checked ? '1' : '0'));
+
+// ---------- Sözünü kesme: Jarvis konuşurken siz konuşmaya başlarsanız susar ve sizi dinler ----------
+// Konuşma akışında yankı engelleme açık olduğu için Jarvis'in kendi sesi büyük ölçüde duyulmaz.
+// Yalnızca ElevenLabs sesi çalarken çalışır (Windows'un kendi sesi yankı engellemeye girmez).
+let idleBase = 0.1;  // dinlerken ölçülen ortam gürültüsü
+let bargeRun = 0;
+let speakSince = 0;
+let echoBase = 0;    // Jarvis konuşmaya başladığı ilk anda mikrofona sızan kendi sesi
+setInterval(() => {
+  const lv = engine.getLevel(true);
+  if (state === 'dinliyor' || state === 'uyku') {
+    idleBase = Math.min(0.4, lv < idleBase ? lv : idleBase + (lv - idleBase) * 0.01);
+  }
+  const playing = state === 'konusuyor' && speaker.getLevel() !== null;
+  if (!playing || micOff || pref(BARGE_KEY, '1') !== '1' || !(recognizer instanceof CloudRecognizer) || !recognizer.supported) {
+    bargeRun = 0;
+    speakSince = 0;
+    return;
+  }
+  if (!speakSince) { speakSince = performance.now(); echoBase = 0; }
+  if (performance.now() - speakSince < 500) { echoBase = Math.max(echoBase, lv); return; } // yankıyı ölç
+  const th = Math.min(0.75, Math.max(0.48, idleBase + 0.28, echoBase + 0.2));
+  bargeRun = lv > th ? bargeRun + 1 : Math.max(0, bargeRun - 2);
+  if (bargeRun >= 7) { // ~350 ms kesintisiz konuşma
+    bargeRun = 0;
+    speakSince = 0;
+    orb.pulse();
+    listenTurn({ barge: true, base: idleBase });
+  }
+}, 50);
+
 let attachments = [];
 function updateChip() {
   const chip = $('attach-chip');
@@ -1601,7 +1777,7 @@ $('cam-btn').addEventListener('click', async () => {
     askText.placeholder = 'KAMERA GÖRÜNTÜSÜ HAZIR: SORUNUZU YAZIN YA DA SÖYLEYİN';
     askText.focus();
   } catch (err) {
-    showNotice('Kamera açılamadı: ' + errorMessage(err));
+    showNotice(errorMessage(err) + ' (AYARLAR → Kamera)');
   }
 });
 
