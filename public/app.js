@@ -284,6 +284,10 @@ async function listenTurn(opts = {}) {
   if (my !== session) return;
   if (!text) {
     setYou('');
+    if (stayAwake()) { // uyumadan dinlemeye devam et
+      setTimeout(() => { if (my === session && state === 'dinliyor') listenTurn(); }, 250);
+      return;
+    }
     setState('uyku'); // kimse konuşmadı
     return;
   }
@@ -292,6 +296,15 @@ async function listenTurn(opts = {}) {
 
 async function handleUserText(text, my) {
   if (my !== session) return;
+  if (CAMERA_OFF_RE.test(text) && text.length < 40) { // "kamerayı kapat": Claude'a sormadan kapat
+    stopLive();
+    setYou(text);
+    setBot('Kamerayı kapattım efendim.');
+    speaker.announce('Kamerayı kapattım efendim.');
+    if (stayAwake()) setTimeout(() => { if (my === session) listenTurn(); }, 1500);
+    else setState('uyku');
+    return;
+  }
   lastActive = Date.now();
   scene.clear();
   showNotice('');
@@ -346,19 +359,25 @@ async function handleUserText(text, my) {
   };
 
   try {
+    if (/kamera\S*\s*aç/i.test(text) && !liveStream) await startLive().catch((err) => showNotice(errorMessage(err)));
+    if (my !== session) return;
     let images = takeAttachments();
-    if (!images.length && CAMERA_RE.test(text)) {
+    let sendText = text;
+    if (!images.length && liveStream) { // canlı kamera açıkken her mesajda güncel kare gider
+      const shot = await liveFrame().catch(() => null);
+      if (shot) { images = [shot]; sendText = text + '\n(Canlı kamera açık: ekteki görüntü şu anki kamera karesi.)'; }
+    } else if (!images.length && CAMERA_RE.test(text)) {
       setActivity('🎥 Kameradan görüntü alınıyor…');
       const shot = await captureCamera().catch((err) => { showNotice('Kamera açılamadı: ' + errorMessage(err)); return null; });
       if (my !== session) return;
-      if (shot) images = [shot];
+      if (shot) { images = [shot]; sendText = text + '\n(Ekteki görüntü kullanıcının kamerasından şimdi alındı.)'; }
     } else if (!images.length && SCREEN_RE.test(text)) {
       setActivity('📷 Ekran görüntüsü alınıyor…');
       const shot = await captureScreen().catch(() => null);
       if (my !== session) return;
       if (shot) images = [shot];
     }
-    await askClaude(text, onEvent, chatAbort.signal, images);
+    await askClaude(sendText, onEvent, chatAbort.signal, images);
   } catch (err) {
     if (my !== session || err.name === 'AbortError') return;
     const msg = err instanceof ChatError ? err.message : 'Bağlantı kesildi.';
@@ -1485,7 +1504,8 @@ setInterval(async () => {
 
 // ---------- Ekran görüntüsü / resim ekleme ----------
 const SCREEN_RE = /ekran(a|ı|ımı|ıma|da|daki)?\s*(bak|gör|ne var|incele|oku)|ekran görüntüsü/i;
-const CAMERA_RE = /kamera(ya|dan)\s*bak|kamerayı aç|kameradan|kamerada ne|beni görüyor musun|beni gör|bana bak|elimdeki|şuna bak|bunu gör/i;
+const CAMERA_RE = /kamera\S*\s.*(bak|gör|aç|bağlan)|kamera\S*\s*(bak|gör|aç)|kameradan|kamerada|görüyor musun|ne görüyorsun|beni gör|bana bak|elimdeki|şuna bak|bunu gör|bakabilirsin/i;
+const CAMERA_OFF_RE = /kamera\S*\s*(kapat|kapa)/i;
 
 // ---------- Kamera ve mikrofon seçimi (seçim bu bilgisayarda saklanır) ----------
 const CAM_KEY = 'jarvis.cam';
@@ -1573,6 +1593,50 @@ async function captureCamera() {
   if (darkShot) throw new Error('Kamera görüntüsü simsiyah. Kamera kapağı ya da klavyedeki kamera düğmesi kapalı olabilir, ya da sanal bir kamera seçili: AYARLAR → Kamera bölümünden başka kamera seçin.');
   throw new Error(cameraError(lastErr));
 }
+
+// ---------- Canlı kamera kartı (sol sütun): açıkken Jarvis her mesajda kamerayı görür ----------
+let liveStream = null;
+async function startLive() {
+  if (liveStream) return;
+  let lastErr = null;
+  const ids = [pref(CAM_KEY), ...(await listDevices('videoinput').catch(() => [])).map((d) => d.deviceId)];
+  for (const id of [...new Set(ids)]) {
+    try { liveStream = await openCamera(id); break; } catch (err) { lastErr = err; }
+  }
+  if (!liveStream) throw new Error(cameraError(lastErr));
+  const v = $('cam-live');
+  v.srcObject = liveStream;
+  v.hidden = false;
+  $('cam-off').hidden = true;
+  $('cam-state').hidden = false;
+  await v.play();
+  liveStream.getVideoTracks()[0]?.addEventListener('ended', stopLive); // kamera çıkarıldı
+}
+function stopLive() {
+  if (liveStream) liveStream.getTracks().forEach((t) => t.stop());
+  liveStream = null;
+  const v = $('cam-live');
+  v.srcObject = null;
+  v.hidden = true;
+  $('cam-off').hidden = false;
+  $('cam-state').hidden = true;
+}
+async function liveFrame() {
+  const v = $('cam-live');
+  if (!v.videoWidth) await new Promise((r) => setTimeout(r, 500));
+  return toJpeg(v, v.videoWidth, v.videoHeight, 1024);
+}
+async function toggleLive() {
+  if (liveStream) return stopLive();
+  try { await startLive(); showNotice('🎥 Kamera açık: artık her sorunuzda Jarvis kamerayı görür. Kapatmak için karta tıklayın ya da "kamerayı kapat" deyin.'); } catch (err) { showNotice(errorMessage(err)); }
+}
+$('cam-card').addEventListener('click', toggleLive);
+$('cam-card').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleLive(); } });
+
+const AWAKE_KEY = 'jarvis.awake';
+function stayAwake() { return pref(AWAKE_KEY, '1') === '1'; }
+$('set-awake').checked = stayAwake();
+$('set-awake').addEventListener('change', (e) => setPref(AWAKE_KEY, e.target.checked ? '1' : '0'));
 
 let previewStream = null;
 function stopPreview() {
@@ -1692,8 +1756,8 @@ function takeAttachments() {
 $('attach-chip').addEventListener('click', () => { attachments = []; updateChip(); });
 
 // Resmi en fazla 1600 px'e küçültüp JPEG olarak hazırlar.
-async function toJpeg(source, w, h) {
-  const k = Math.min(1, 1600 / Math.max(w, h));
+async function toJpeg(source, w, h, max = 1600) {
+  const k = Math.min(1, max / Math.max(w, h));
   const c = document.createElement('canvas');
   c.width = Math.round(w * k);
   c.height = Math.round(h * k);
@@ -1772,7 +1836,7 @@ $('ind-mic').addEventListener('click', async () => {
 
 $('cam-btn').addEventListener('click', async () => {
   try {
-    attachments.push(await captureCamera());
+    attachments.push(liveStream ? await liveFrame() : await captureCamera());
     updateChip();
     askText.placeholder = 'KAMERA GÖRÜNTÜSÜ HAZIR: SORUNUZU YAZIN YA DA SÖYLEYİN';
     askText.focus();

@@ -55,6 +55,11 @@
       </dl>
     </section>
     <div id="sys-os" class="sub"></div>
+    <section id="cam-card" class="blk cam-card clickable" role="button" tabindex="0" title="Tıklayın: canlı kamerayı aç / kapat">
+      <video id="cam-live" muted playsinline hidden></video>
+      <div id="cam-off" class="cam-off">🎥 KAMERAYI AÇ</div>
+    </section>
+    <div class="lbl">KAMERA <span id="cam-state" class="live-dot" hidden>● CANLI · JARVIS GÖRÜYOR</span></div>
     <div id="apps-block" hidden>
       <div class="lbl">AÇIK UYGULAMALAR</div>
       <ul id="sys-apps" class="apps"></ul>
@@ -336,6 +341,7 @@
         <label class="field">Mikrofon
           <select id="set-mic"><option value="">Windows varsayılanı</option></select>
         </label>
+        <label class="check"><input id="set-awake" type="checkbox" checked> Kendiliğinden uyku moduna geçmesin (sürekli dinler; uyutmak için çift alkış ya da ☾)</label>
         <label class="check"><input id="set-barge" type="checkbox" checked> Jarvis konuşurken sözünü kesebileyim (konuşmaya başlayınca susup sizi dinler)</label>
         <p id="cam-msg" class="test-line"></p>
       </section>
