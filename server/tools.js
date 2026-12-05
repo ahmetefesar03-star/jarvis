@@ -122,7 +122,7 @@ function toolDefinitions() {
     },
     {
       name: 'get_markets',
-      description: 'Anlık piyasa fiyatlarını (dolar, euro, sterlin, gram altın, bitcoin; günlük değişim yüzdesiyle) ve varsa Merkez Bankası kurunu getirir. Kur, altın ve kripto sorularında kullan.',
+      description: 'Anlık piyasa fiyatlarını (dolar, euro, sterlin, gram altın, bitcoin, ethereum canlı; İsviçre frangı, yen, Kanada/Avustralya doları, riyal, dirhem, yuan, ruble, manat yaklaşık) ve varsa Merkez Bankası kurunu getirir. Kur, altın ve kripto sorularında kullan.',
       eager_input_streaming: true,
       input_schema: { type: 'object', properties: {}, additionalProperties: false },
     },
@@ -235,7 +235,7 @@ async function runTool(name, input, ctx) {
   const inp = input && typeof input === 'object' ? input : {};
   switch (name) {
     case 'get_weather':
-      return runData(() => data.getWeather(String(inp.city || '').trim() || ctx.homeCity || 'İstanbul'), ctx, '🌦️ Hava durumuna bakılıyor…');
+      return runData(() => data.getWeather(String(inp.city || '').trim() || ctx.home || ctx.homeCity || 'İstanbul'), ctx, '🌦️ Hava durumuna bakılıyor…');
     case 'get_markets':
       return runData(() => data.getMarkets(), ctx, '💱 Kurlara bakılıyor…');
     case 'wiki_lookup':

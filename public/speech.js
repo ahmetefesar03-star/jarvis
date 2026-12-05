@@ -29,7 +29,7 @@ export class CloudRecognizer {
 
   listen(onInterim) {
     return new Promise((resolve, reject) => {
-      const stream = this.engine.stream;
+      const stream = this.engine.speechStream || this.engine.stream;
       if (!stream) return reject(Object.assign(new Error('mic'), { code: 'audio-capture' }));
       const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
       let rec;
@@ -73,19 +73,20 @@ export class CloudRecognizer {
       };
 
       timer = setInterval(() => {
-        const lv = this.engine.getLevel();
+        const lv = this.engine.getLevel(true);
         const elapsed = performance.now() - t0;
-        base = Math.min(base, lv);
+        // Ortam gürültüsü: ilk 300 ms'nin ve sessiz anların en düşük seviyesi (yavaşça yükselebilir).
+        base = lv < base ? lv : base + (lv - base) * 0.002;
         if (elapsed < 300) return;
-        const th = Math.max(0.35, base + 0.2);
+        const th = Math.min(0.5, Math.max(0.2, base + 0.14));
         if (!heard) {
           if (lv > th) {
             if (++above >= 3) { heard = true; if (onInterim) onInterim('🎙️ …'); }
           } else above = 0;
-          if (elapsed > 7000) finish();           // hiç konuşulmadı
+          if (elapsed > 8000) finish();           // hiç konuşulmadı
         } else if (lv < th - 0.05) {
           silentMs += 50;
-          if (silentMs >= 1300) finish();         // sustu
+          if (silentMs >= 1200) finish();         // sustu
         } else silentMs = 0;
         if (elapsed > 20000) finish();            // en fazla 20 sn
       }, 50);

@@ -3,7 +3,7 @@
 // JARVIS masaüstü uygulaması (Electron ana süreci).
 // Sunucu uygulamanın içinde çalışır; ayrı Node.js kurulumu veya tarayıcı gerekmez.
 
-const { app, BrowserWindow, Menu, session, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, session, shell, safeStorage, desktopCapturer } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -38,6 +38,8 @@ if (!app.requestSingleInstanceLock()) {
       cacheDir: path.join(userData, 'ses-onbellek'),
       updater,
       onQuit: () => app.quit(),
+      version: app.getVersion(),
+      getIcon: async (file) => (await app.getFileIcon(file, { size: 'normal' })).toPNG(),
     });
     // Açılıştan biraz sonra ve 6 saatte bir yeni sürüm var mı bak.
     setTimeout(() => updater.check(), 8000);
@@ -50,6 +52,13 @@ if (!app.requestSingleInstanceLock()) {
       callback(permission === 'media' && String(details.requestingUrl || '').startsWith(origin));
     });
     ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => permission === 'media' && requestingOrigin === origin);
+    // "Ekrana bak": Jarvis'in sayfası ekran görüntüsü isteyince birincil ekranı verir (yalnızca görüntü, ses yok).
+    ses.setDisplayMediaRequestHandler((request, callback) => {
+      if (!String(request.securityOrigin || (request.frame && request.frame.url) || '').startsWith(origin)) return callback({});
+      desktopCapturer.getSources({ types: ['screen'] })
+        .then((sources) => callback(sources[0] ? { video: sources[0] } : {}))
+        .catch(() => callback({}));
+    });
 
     Menu.setApplicationMenu(null);
     win = new BrowserWindow({

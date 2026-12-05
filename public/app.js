@@ -42,7 +42,7 @@ const engine = new AudioEngine();
 const recognizer = (IS_APP || !(window.SpeechRecognition || window.webkitSpeechRecognition))
   ? new CloudRecognizer(engine)
   : new Recognizer();
-const NO_STT_MSG = 'Konuşarak kullanmak için sağ alttaki ANAHTAR düğmesinden ElevenLabs anahtarı girin. Şimdilik alttaki kutuya yazabilirsiniz.';
+const NO_STT_MSG = 'Konuşarak kullanmak için sağ üstteki AYARLAR\'dan ElevenLabs anahtarı girin. Şimdilik alttaki kutuya yazabilirsiniz.';
 const speaker = new Speaker();
 let state = 'uyku';
 let session = 0;        // her iptalde artar; eski işlerin sonuçları yok sayılır
@@ -62,6 +62,7 @@ function levelFor(time) {
 const orb = new Orb($('orb'), levelFor);
 const scene = new SceneView($('scene'));
 scene.onChange = (on) => orb.setShift(on);
+let micOff = false;  // kullanıcı üstteki MİKROFON düğmesiyle kapattı mı
 let lastActive = 0; // son etkileşim zamanı (uzun aradan sonra uyanınca karşılama yapılır)
 orb.start();
 
@@ -257,6 +258,11 @@ async function wake() {
 async function listenTurn() {
   cancelAll();
   const my = session;
+  if (micOff) {
+    showNotice('Mikrofon kapalı. Üstteki MİKROFON yazısına tıklayarak açın ya da alttaki kutuya yazın.');
+    setState('uyku');
+    return;
+  }
   setState('dinliyor');
   if (!recognizer.supported) {
     showNotice(recognizer instanceof CloudRecognizer ? NO_STT_MSG
@@ -340,7 +346,14 @@ async function handleUserText(text, my) {
   };
 
   try {
-    await askClaude(text, onEvent, chatAbort.signal);
+    let images = takeAttachments();
+    if (!images.length && SCREEN_RE.test(text)) {
+      setActivity('📷 Ekran görüntüsü alınıyor…');
+      const shot = await captureScreen().catch(() => null);
+      if (my !== session) return;
+      if (shot) images = [shot];
+    }
+    await askClaude(text, onEvent, chatAbort.signal, images);
   } catch (err) {
     if (my !== session || err.name === 'AbortError') return;
     const msg = err instanceof ChatError ? err.message : 'Bağlantı kesildi.';
@@ -382,8 +395,8 @@ const anyModalOpen = () => Boolean(document.querySelector('.modal:not([hidden])'
 $('orb').addEventListener('click', () => { if (overlay.hidden && confirmBox.hidden && !anyModalOpen()) onTalkKey(); });
 
 document.addEventListener('keydown', (e) => {
-  if (!$('map-modal').hidden || !$('wx-modal').hidden) {
-    if (e.key === 'Escape') { closeMap(); closeWeather(); }
+  if (!$('map-modal').hidden || !$('wx-modal').hidden || !$('fx-modal').hidden || !$('sys-modal').hidden) {
+    if (e.key === 'Escape') { closeMap(); closeWeather(); closeFx(); closeSys(); }
     return;
   }
   if (!settingsBox.hidden) {
@@ -421,7 +434,7 @@ function loadSensitivity() {
     const v = Number(localStorage.getItem(SENS_KEY));
     if (v >= 1 && v <= 10) return v;
   } catch { /* depolama kapalı olabilir */ }
-  return 5;
+  return 6;
 }
 function saveSensitivity(v) {
   try { localStorage.setItem(SENS_KEY, String(v)); } catch { /* yok say */ }
@@ -527,7 +540,7 @@ async function checkSetup() {
   }
   if (health) {
     if (!health.keysConfigured || !health.keysConfigured.claude) {
-      notes.push('Claude API anahtarı girilmemiş: sağ alttaki ANAHTAR düğmesinden ekleyin.');
+      notes.push('Claude API anahtarı girilmemiş: sağ üstteki AYARLAR\'dan ekleyin.');
     }
     if (recognizer instanceof CloudRecognizer) {
       recognizer.enabled = Boolean(health.stt);
@@ -844,7 +857,7 @@ function tickClock() {
 async function refreshSystem() {
   try {
     const st = await (await fetch('/api/system')).json();
-    $('sys-cpu').textContent = String(st.cpu);
+    countTo($('sys-cpu'), st.cpu, 0);
     sysArc.style.strokeDashoffset = String(SYS_LEN * (1 - st.cpu / 100));
     $('sys-ram').textContent = `%${st.ram}`;
     $('sys-disk').textContent = st.disk === null ? '–' : `%${st.disk} dolu`;
@@ -854,9 +867,17 @@ async function refreshSystem() {
     list.replaceChildren(...apps.slice(0, 6).map((a) => {
       const li = document.createElement('li');
       li.title = 'Tıklayın: bu pencereyi öne getir';
-      const ic = document.createElement('i');
-      ic.setAttribute('data-lucide', appIcon(a.ad));
-      ic.className = 'sc-icon';
+      let ic;
+      if (a.simge) {
+        ic = document.createElement('img');
+        ic.className = 'app-img';
+        ic.alt = '';
+        ic.src = `/api/apps/icon?pid=${a.pid}`;
+      } else {
+        ic = document.createElement('i');
+        ic.setAttribute('data-lucide', appIcon(a.ad));
+        ic.className = 'sc-icon';
+      }
       const name = document.createElement('div');
       name.textContent = a.ad;
       const t = document.createElement('span');
@@ -886,7 +907,8 @@ function setIndicator(id, on, value) {
 }
 
 function updateIndicators(health) {
-  setIndicator('ind-mic', engine.running, engine.running ? 'AÇIK' : 'KAPALI');
+  const micOn = engine.running && !micOff;
+  setIndicator('ind-mic', micOn, micOn ? 'AÇIK' : 'KAPALI');
   setIndicator('ind-voice', speaker.usingElevenLabs, speaker.usingElevenLabs ? 'ELEVENLABS' : 'BİLGİSAYAR');
   if (health) {
     const m = String(health.model || '');
@@ -949,36 +971,232 @@ async function refreshHud() {
   renderFx(h.kur);
 }
 
-// ---------- Döviz (anlık) ----------
-const FX_ROWS = [['USD', 'DOLAR', '₺', 4], ['EUR', 'EURO', '₺', 4], ['GBP', 'STERLİN', '₺', 4], ['ALTIN', 'GRAM ALTIN', '₺', 0], ['BTC', 'BITCOIN', '$', 0]];
-function renderFx(k) {
-  if (!k) return;
-  $('fx-list').replaceChildren(...FX_ROWS.filter(([code]) => k.kurlar[code]).map(([code, label, unit, dec]) => {
-    const r = k.kurlar[code];
-    const row = document.createElement('div');
-    row.className = 'fx-item';
+// ---------- Canlı sayılar: yumuşak geçiş ve yeşil/kırmızı parlama ----------
+function countTo(el, to, dec, suffix = '') {
+  const from = Number(el.dataset.v);
+  el.dataset.v = String(to);
+  const fmt = (v) => `${Number(v).toLocaleString('tr-TR', { minimumFractionDigits: dec, maximumFractionDigits: dec })}${suffix}`;
+  if (!Number.isFinite(from) || from === to) { el.textContent = fmt(to); return; }
+  const t0 = performance.now();
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / 600);
+    el.textContent = fmt(from + (to - from) * (1 - (1 - k) ** 3));
+    if (k < 1 && el.dataset.v === String(to)) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function flash(el, up) {
+  el.classList.remove('tick-up', 'tick-down');
+  void el.offsetWidth; // animasyonu yeniden başlat
+  el.classList.add(up ? 'tick-up' : 'tick-down');
+}
+
+// ---------- Döviz (canlı) ----------
+const FX_META = {
+  USD: ['DOLAR', '₺', 4], EUR: ['EURO', '₺', 4], GBP: ['STERLİN', '₺', 4], ALTIN: ['GRAM ALTIN', '₺', 2],
+  BTC: ['BITCOIN', '$', 0], ETH: ['ETHEREUM', '$', 2], CHF: ['İSVİÇRE FRANGI', '₺', 4], JPY: ['JAPON YENİ', '₺', 4],
+  CAD: ['KANADA DOLARI', '₺', 4], AUD: ['AVUSTRALYA DOLARI', '₺', 4], SAR: ['SUUDİ RİYALİ', '₺', 4],
+  AED: ['BAE DİRHEMİ', '₺', 4], CNY: ['ÇİN YUANI', '₺', 4], RUB: ['RUS RUBLESİ', '₺', 4], AZN: ['AZERBAYCAN MANATI', '₺', 4],
+};
+const FX_MAIN = ['USD', 'EUR', 'GBP', 'ALTIN', 'BTC'];
+let fxData = null;
+let fxSpark = [];
+
+function fxRow(code, r, cls) {
+  const [label, unit, dec] = FX_META[code] || [code, '₺', 4];
+  let row = document.querySelector(`.${cls}[data-code="${code}"]`);
+  if (!row) {
+    row = document.createElement('div');
+    row.className = cls;
+    row.dataset.code = code;
     const name = document.createElement('span');
     name.textContent = label;
     const val = document.createElement('b');
-    val.textContent = `${Number(r.fiyat).toLocaleString('tr-TR', { minimumFractionDigits: dec, maximumFractionDigits: dec })} ${unit}`;
     const ch = document.createElement('i');
-    if (typeof r.degisim === 'number') {
-      const up = r.degisim > 0.005;
-      const down = r.degisim < -0.005;
-      ch.className = up ? 'fx-up' : down ? 'fx-down' : 'fx-flat';
-      ch.textContent = `${up ? '▲' : down ? '▼' : '•'} %${Math.abs(r.degisim).toLocaleString('tr-TR', { maximumFractionDigits: 2 })}`;
-    }
     row.append(name, val, ch);
-    return row;
-  }));
-  drawSpark($('fx-spark'), (k.gecmis || []).filter((v) => typeof v === 'number'));
-  const t = k.zaman ? new Date(k.zaman).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }) : '';
-  $('fx-date').textContent = `${k.kaynak}${t ? ' · ' + t : ''}${k.gecmis && k.gecmis.length ? ' · 24 SAAT' : ''}`;
+  }
+  const [, val, ch] = row.children;
+  const prev = Number(val.dataset.v);
+  countTo(val, Number(r.fiyat), dec, ` ${unit}`);
+  if (Number.isFinite(prev) && prev !== Number(r.fiyat)) flash(row, Number(r.fiyat) > prev);
+  if (typeof r.degisim === 'number') {
+    const up = r.degisim > 0.005;
+    const down = r.degisim < -0.005;
+    ch.className = up ? 'fx-up' : down ? 'fx-down' : 'fx-flat';
+    ch.textContent = `${up ? '▲' : down ? '▼' : '•'} %${Math.abs(r.degisim).toLocaleString('tr-TR', { maximumFractionDigits: 2 })}`;
+  } else {
+    ch.className = 'fx-flat';
+    ch.textContent = r.canli === false ? 'günlük' : '';
+  }
+  return row;
 }
 
-// ---------- Dünya haritası (Leaflet + koyu harita) ----------
-const TILE_URL = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-const TILE_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> katkıcıları &copy; <a href="https://carto.com/attributions">CARTO</a>';
+function renderFx(k) {
+  if (!k || !k.kurlar) return;
+  fxData = k;
+  const list = $('fx-list');
+  list.replaceChildren(...FX_MAIN.filter((c) => k.kurlar[c]).map((c) => fxRow(c, k.kurlar[c], 'fx-item')));
+  if (Array.isArray(k.gecmis) && k.gecmis.length > 1) fxSpark = k.gecmis.slice();
+  if (fxSpark.length && k.kurlar.USD) fxSpark[fxSpark.length - 1] = Number(k.kurlar.USD.fiyat); // son nokta canlı
+  drawSpark($('fx-spark'), fxSpark.filter((v) => typeof v === 'number'));
+  const t = k.zaman ? new Date(k.zaman).toLocaleTimeString('tr-TR') : '';
+  $('fx-date').textContent = `${k.kaynak}${t ? ' · ' + t : ''}${fxSpark.length ? ' · DOLAR 24 SAAT' : ''}`;
+  $('fx-card').classList.toggle('stale', !/Binance/.test(k.kaynak));
+  if (!$('fx-modal').hidden) renderFxTable();
+}
+
+async function refreshFx() {
+  if (document.hidden) return;
+  try {
+    const r = await fetch('/api/fx');
+    const k = await r.json();
+    if (!r.ok) throw new Error(k.message);
+    $('fx-error').hidden = true;
+    renderFx(k);
+  } catch (err) {
+    $('fx-error').hidden = false;
+    $('fx-error').textContent = (err && err.message) || 'Kur alınamadı.';
+  }
+}
+
+// Döviz penceresi: tüm kurlar + seçilen kurun grafiği
+let fxSel = 'USD';
+let fxRange = '24h';
+function renderFxTable() {
+  if (!fxData) return;
+  const codes = Object.keys(FX_META).filter((c) => fxData.kurlar[c]);
+  const table = $('fx-table');
+  table.replaceChildren(...codes.map((c) => {
+    const row = fxRow(c, fxData.kurlar[c], 'fx-trow');
+    row.classList.toggle('on', c === fxSel);
+    row.onclick = () => { fxSel = c; renderFxTable(); loadFxChart(); };
+    return row;
+  }));
+  const r = fxData.kurlar[fxSel];
+  if (r) {
+    const [label, unit, dec] = FX_META[fxSel];
+    $('fx-big-name').textContent = label;
+    const prev = Number($('fx-big-val').dataset.v);
+    countTo($('fx-big-val'), Number(r.fiyat), dec, ` ${unit}`);
+    if (Number.isFinite(prev) && prev !== Number(r.fiyat)) flash($('fx-big-val'), Number(r.fiyat) > prev);
+    const ch = $('fx-big-ch');
+    ch.className = typeof r.degisim === 'number' ? (r.degisim >= 0 ? 'fx-up' : 'fx-down') : 'fx-flat';
+    ch.textContent = typeof r.degisim === 'number' ? `${r.degisim >= 0 ? '▲' : '▼'} %${Math.abs(r.degisim).toLocaleString('tr-TR', { maximumFractionDigits: 2 })} (24 saat)` : 'günlük kur';
+  }
+}
+
+function drawChart(svg, pts, dec) {
+  svg.replaceChildren();
+  if (pts.length < 2) return;
+  const NS = 'http://www.w3.org/2000/svg';
+  const W = 720; const H = 180; const P = 8;
+  const vals = pts.map((p) => p.v);
+  const min = Math.min(...vals); const max = Math.max(...vals); const span = max - min || 1;
+  const x = (i) => P + (i * (W - 2 * P)) / (pts.length - 1);
+  const y = (v) => H - 24 - ((v - min) / span) * (H - 48);
+  const line = pts.map((p, i) => `${x(i).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
+  const add = (tag, attrs, text) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [a, v] of Object.entries(attrs)) n.setAttribute(a, String(v));
+    if (text !== undefined) n.textContent = text;
+    svg.append(n);
+  };
+  const up = vals[vals.length - 1] >= vals[0];
+  add('polygon', { points: `${x(0)},${H - 24} ${line} ${x(pts.length - 1)},${H - 24}`, class: up ? 'ar up' : 'ar down' });
+  add('polyline', { points: line, class: up ? 'ln up' : 'ln down' });
+  const f = (v) => v.toLocaleString('tr-TR', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  add('text', { x: W - P, y: y(max) + 12, 'text-anchor': 'end', class: 't' }, `en yüksek ${f(max)}`);
+  add('text', { x: W - P, y: y(min) - 4, 'text-anchor': 'end', class: 't' }, `en düşük ${f(min)}`);
+  const lab = (t) => new Date(t).toLocaleString('tr-TR', fxRange === '1h' || fxRange === '24h' ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short' });
+  [0, Math.floor(pts.length / 2), pts.length - 1].forEach((i, j) => add('text', { x: x(i), y: H - 6, 'text-anchor': ['start', 'middle', 'end'][j] }, lab(pts[i].t)));
+  const last = pts[pts.length - 1];
+  add('circle', { cx: x(pts.length - 1), cy: y(last.v), r: 4, class: 'live-pt' });
+}
+
+let fxChartPts = [];
+async function loadFxChart() {
+  const svg = $('fx-chart');
+  $('fx-msg').textContent = 'Grafik yükleniyor…';
+  try {
+    const r = await fetch(`/api/fx/history?code=${fxSel}&range=${fxRange}`);
+    const h = await r.json();
+    if (!r.ok) throw new Error(h.message);
+    fxChartPts = h.noktalar || [];
+    drawChart(svg, fxChartPts, (FX_META[fxSel] || [])[2] ?? 4);
+    $('fx-msg').textContent = h.not || `${fxData ? fxData.kaynak : ''} · birkaç saniyede bir yenilenir · satıra tıklayıp kur seçin`;
+  } catch (err) {
+    svg.replaceChildren();
+    $('fx-msg').textContent = err.message || 'Grafik alınamadı.';
+  }
+}
+document.querySelectorAll('.fx-ranges button').forEach((b) => b.addEventListener('click', () => {
+  fxRange = b.dataset.range;
+  document.querySelectorAll('.fx-ranges button').forEach((x) => x.classList.toggle('on', x === b));
+  loadFxChart();
+}));
+function openFx() {
+  $('fx-modal').hidden = false;
+  renderFxTable();
+  loadFxChart();
+}
+const closeFx = () => { $('fx-modal').hidden = true; };
+$('fx-card').addEventListener('click', openFx);
+$('fx-card').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openFx(); } });
+$('fx-close').addEventListener('click', closeFx);
+
+// ---------- Sistem penceresi ----------
+const gb = (b) => `${(b / 1024 ** 3).toLocaleString('tr-TR', { maximumFractionDigits: 1 })} GB`;
+function uptime(sec) {
+  const d = Math.floor(sec / 86400); const h = Math.floor((sec % 86400) / 3600); const m = Math.floor((sec % 3600) / 60);
+  return [d && `${d} gün`, h && `${h} saat`, `${m} dk`].filter(Boolean).join(' ');
+}
+let sysInfoCache = null;
+async function loadSysInfo() {
+  try { sysInfoCache = await (await fetch('/api/system/info')).json(); } catch { return null; }
+  const i = sysInfoCache;
+  const short = String(i.isletim || '').replace(/^Microsoft\s+/i, '').replace(/\s*\(derleme.*\)$/, '');
+  $('sys-os').textContent = [short, i.ram ? gb(i.ram.toplam) + ' RAM' : ''].filter(Boolean).join(' · ');
+  return i;
+}
+async function openSys() {
+  $('sys-modal').hidden = false;
+  const i = await loadSysInfo();
+  const dl = $('sys-info');
+  if (!i) { dl.textContent = 'Sistem bilgisi alınamadı.'; return; }
+  const rows = [
+    ['İşletim sistemi', i.isletim],
+    ['Bilgisayar', [i.bilgisayar, i.cihaz].filter(Boolean).join(' · ')],
+    ['İşlemci', `${i.islemci} · ${i.cekirdek} çekirdek`],
+    ['Ekran kartı', (i.ekran_karti || []).join(', ') || '–'],
+    ['Bellek (RAM)', i.ram ? `${gb(i.ram.toplam - i.ram.bos)} / ${gb(i.ram.toplam)} kullanımda` : '–'],
+    ['Disk (C:)', i.disk ? `${gb(i.disk.bos)} boş / ${gb(i.disk.toplam)}` : '–'],
+    ['Pil', i.pil ? `%${i.pil.yuzde}${i.pil.sarjda ? ' · şarj oluyor' : ''}` : 'Yok / masaüstü'],
+    ['Açık kalma süresi', uptime(i.acik_kalma_sn)],
+    ['Mimari', i.mimari],
+    ['JARVIS sürümü', i.jarvis || '–'],
+  ];
+  dl.replaceChildren(...rows.map(([k, v]) => {
+    const d = document.createElement('div');
+    const dt = document.createElement('dt');
+    dt.textContent = k;
+    const dd = document.createElement('dd');
+    dd.textContent = v || '–';
+    d.append(dt, dd);
+    return d;
+  }));
+}
+const closeSys = () => { $('sys-modal').hidden = true; };
+$('sys-card').addEventListener('click', openSys);
+$('sys-card').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); openSys(); } });
+$('sys-close').addEventListener('click', closeSys);
+
+// ---------- Dünya haritası (Leaflet; anahtar gerektirmeyen Esri haritaları) ----------
+const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services';
+const LAYERS = {
+  koyu: [`${ESRI}/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, `${ESRI}/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, 16],
+  uydu: [`${ESRI}/World_Imagery/MapServer/tile/{z}/{y}/{x}`, `${ESRI}/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`, 19],
+};
+const TILE_ATTR = 'Harita: Esri, HERE, Garmin, © OpenStreetMap katkıcıları';
 let smallMap = null;
 let bigMap = null;
 let homeMarker = null;
@@ -986,13 +1204,29 @@ let bigHome = null;
 let bigTarget = null;
 let homeLatLng = null;
 let homeName = '';
+let selected = null; // haritada seçilen yer { ad, lat, lon, ulke }
+
+function setLayer(m, kind) {
+  if (m._jl) m._jl.forEach((l) => l.remove());
+  const [base, labels, maxZoom] = LAYERS[kind];
+  const b = window.L.tileLayer(base, { maxZoom, maxNativeZoom: maxZoom, attribution: TILE_ATTR });
+  // Esri yanıt vermezse OpenStreetMap'e geç.
+  let errs = 0;
+  b.on('tileerror', () => {
+    if (++errs !== 6) return;
+    m._jl.forEach((l) => l.remove());
+    m._jl = [window.L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap katkıcıları' }).addTo(m)];
+  });
+  m._jl = [b.addTo(m), window.L.tileLayer(labels, { maxZoom: 19, maxNativeZoom: maxZoom }).addTo(m)];
+  m._kind = kind;
+}
 
 function makeMap(el, interactive) {
   if (!window.L) return null;
   const opts = { worldCopyJump: true, zoomControl: interactive, minZoom: 2, attributionControl: true };
   if (!interactive) Object.assign(opts, { dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false });
   const m = window.L.map(el, opts);
-  window.L.tileLayer(TILE_URL, { subdomains: 'abcd', maxZoom: 19, attribution: TILE_ATTR }).addTo(m);
+  setLayer(m, 'koyu');
   m.attributionControl.setPrefix(false);
   return m;
 }
@@ -1001,12 +1235,13 @@ function pin(map, latlng, label, warm) {
   const color = warm ? '#d9874a' : '#5fd0e4';
   const tip = document.createElement('span');
   tip.textContent = label; // metin olarak (HTML değil)
-  return window.L.circleMarker(latlng, { radius: 6, color, weight: 2, fillColor: color, fillOpacity: 0.6 })
+  return window.L.circleMarker(latlng, { radius: 6, color, weight: 2, fillColor: color, fillOpacity: 0.6, className: warm ? '' : 'pulse-pin' })
     .bindTooltip(tip, { permanent: true, direction: 'top', className: 'jt', offset: [0, -6] })
     .addTo(map);
 }
 
 function setHome(lat, lon, name, zoom = 6) {
+  const same = homeLatLng && homeLatLng[0] === lat && homeLatLng[1] === lon && homeName === name;
   homeLatLng = [lat, lon];
   homeName = name;
   if (!smallMap) {
@@ -1014,15 +1249,33 @@ function setHome(lat, lon, name, zoom = 6) {
     if (!smallMap) return;
     smallMap.on('click', () => openMap());
   }
+  if (same && homeMarker) return; // her yenilemede haritayı yeniden çizme
   smallMap.setView(homeLatLng, zoom);
   if (homeMarker) homeMarker.remove();
   homeMarker = pin(smallMap, homeLatLng, name);
 }
 
+function selectPlace(p, fly = true) {
+  selected = p;
+  if (bigTarget) bigTarget.remove();
+  bigTarget = pin(bigMap, [p.lat, p.lon], p.ad, true);
+  $('map-title').textContent = `Harita · ${p.ad}${p.ulke ? ', ' + p.ulke : ''}`;
+  $('map-sel').textContent = `Seçilen: ${p.ad}${p.ulke ? ', ' + p.ulke : ''} · ${p.lat.toFixed(3)}°, ${p.lon.toFixed(3)}°`;
+  $('map-sethome').hidden = false;
+  if (fly) bigMap.flyTo([p.lat, p.lon], Math.max(bigMap.getZoom(), 9), { duration: 1.2 });
+}
+
 function openMap(target) {
   $('map-modal').hidden = false;
-  if (!bigMap) bigMap = makeMap($('big-map'), true);
-  if (!bigMap) return;
+  if (!bigMap) {
+    bigMap = makeMap($('big-map'), true);
+    if (!bigMap) return;
+    bigMap.on('click', (e) => {
+      const lat = Number(e.latlng.lat.toFixed(4));
+      const lon = Number(window.L.latLng(e.latlng).wrap().lng.toFixed(4));
+      selectPlace({ ad: `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`, lat, lon }, false);
+    });
+  }
   setTimeout(() => {
     bigMap.invalidateSize();
     if (homeLatLng) {
@@ -1030,19 +1283,61 @@ function openMap(target) {
       bigHome = pin(bigMap, homeLatLng, homeName || 'Ev');
     }
     if (target) {
-      if (bigTarget) bigTarget.remove();
-      bigTarget = pin(bigMap, [target.lat, target.lon], target.ad, true);
-      $('map-title').textContent = `Harita · ${target.ad}`;
-      bigMap.flyTo([target.lat, target.lon], 9, { duration: 1.2 });
+      selectPlace({ ad: target.ad, lat: target.lat, lon: target.lon });
     } else {
       $('map-title').textContent = 'Harita';
+      $('map-sethome').hidden = !selected;
       bigMap.setView(homeLatLng || [39, 35], homeLatLng ? 8 : 4);
     }
   }, 60);
 }
-const closeMap = () => { $('map-modal').hidden = true; };
+const closeMap = () => { $('map-modal').hidden = true; $('map-results').hidden = true; };
 $('map-expand').addEventListener('click', (e) => { e.stopPropagation(); openMap(); });
 $('map-close').addEventListener('click', closeMap);
+$('map-layer').addEventListener('click', () => {
+  if (!bigMap) return;
+  const next = bigMap._kind === 'koyu' ? 'uydu' : 'koyu';
+  setLayer(bigMap, next);
+  $('map-layer').textContent = next === 'koyu' ? 'UYDU' : 'KOYU';
+});
+$('map-search').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const q = $('map-q').value.trim();
+  const ul = $('map-results');
+  if (q.length < 2) return;
+  ul.hidden = false;
+  ul.replaceChildren(Object.assign(document.createElement('li'), { textContent: 'Aranıyor…' }));
+  try {
+    const r = await fetch(`/api/places?q=${encodeURIComponent(q)}`);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.message);
+    const list = j.sonuclar || [];
+    if (!list.length) { ul.firstChild.textContent = 'Bulunamadı. Başka bir yazımla deneyin.'; return; }
+    ul.replaceChildren(...list.map((p) => {
+      const li = document.createElement('li');
+      li.textContent = [p.ad, p.bolge, p.ulke].filter(Boolean).join(', ');
+      li.addEventListener('click', () => { ul.hidden = true; selectPlace(p); });
+      return li;
+    }));
+    if (list.length === 1) { ul.hidden = true; selectPlace(list[0]); }
+  } catch (err) {
+    ul.firstChild.textContent = err.message || 'Arama yapılamadı.';
+  }
+});
+$('map-sethome').addEventListener('click', async () => {
+  if (!selected) return;
+  try {
+    const r = await fetch('/api/home', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(selected) });
+    if (!r.ok) throw new Error((await r.json()).message);
+    $('map-sel').textContent = `📍 Konumunuz "${selected.ad}" olarak ayarlandı. Hava durumu da buna göre gösterilecek.`;
+    $('map-sethome').hidden = true;
+    if (bigHome) bigHome.remove();
+    bigHome = pin(bigMap, [selected.lat, selected.lon], selected.ad);
+    refreshHud();
+  } catch (err) {
+    $('map-sel').textContent = err.message || 'Konum kaydedilemedi.';
+  }
+});
 
 // ---------- Hava detayı (24 saat + 7 gün) ----------
 function renderHourly(hours) {
@@ -1134,7 +1429,6 @@ $('timer-ring').addEventListener('click', ringAction);
 $('timer-ring').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); ringAction(); } });
 
 // Alt düğmeler
-$('key-btn').addEventListener('click', openSettings);
 $('mic-btn').addEventListener('click', () => { if (overlay.hidden) onTalkKey(); });
 $('quit-btn').addEventListener('click', async () => {
   goSleep();
@@ -1145,11 +1439,14 @@ if (!IS_APP) $('quit-btn').hidden = true;
 tickClock();
 setInterval(tickClock, 1000);
 refreshSystem();
-setInterval(refreshSystem, 4000);
+setInterval(() => { if (!document.hidden) refreshSystem(); }, 2000);
+loadSysInfo();
+setInterval(refreshFx, 5000);
+setInterval(() => { if (!$('fx-modal').hidden && fxChartPts.length) loadFxChart(); }, 30_000);
 refreshHud();
 let hudTimer = 0;
 async function hudLoop() {
-  await refreshHud(); // kur dakikada bir yenilenir; hava sunucuda 10 dk saklanır
+  await refreshHud(); // hava sunucuda 10 dk saklanır; kurlar ayrıca 5 sn'de bir
   hudTimer = setTimeout(hudLoop, 60_000);
 }
 clearTimeout(hudTimer);
@@ -1157,3 +1454,96 @@ hudTimer = setTimeout(hudLoop, 60_000);
 setInterval(async () => {
   try { updateIndicators(await (await fetch('/api/health')).json()); } catch { /* yok say */ }
 }, 15_000);
+
+
+// ---------- Ekran görüntüsü / resim ekleme ----------
+const SCREEN_RE = /ekran(a|ı|ımı|ıma|da|daki)?\s*(bak|gör|ne var|incele|oku)|ekran görüntüsü/i;
+let attachments = [];
+function updateChip() {
+  const chip = $('attach-chip');
+  chip.hidden = attachments.length === 0;
+  chip.textContent = attachments.length ? `🖼 ${attachments.length} görüntü eklendi · ✕` : '';
+}
+function takeAttachments() {
+  const a = attachments;
+  attachments = [];
+  updateChip();
+  return a;
+}
+$('attach-chip').addEventListener('click', () => { attachments = []; updateChip(); });
+
+// Resmi en fazla 1600 px'e küçültüp JPEG olarak hazırlar.
+async function toJpeg(source, w, h) {
+  const k = Math.min(1, 1600 / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * k);
+  c.height = Math.round(h * k);
+  c.getContext('2d').drawImage(source, 0, 0, c.width, c.height);
+  const url = c.toDataURL('image/jpeg', 0.85);
+  return { type: 'image/jpeg', data: url.slice(url.indexOf(',') + 1) };
+}
+
+async function captureScreen() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) throw new Error('Ekran görüntüsü desteklenmiyor.');
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+  try {
+    const v = document.createElement('video');
+    v.muted = true;
+    v.srcObject = stream;
+    await v.play();
+    await new Promise((r) => setTimeout(r, 250));
+    return await toJpeg(v, v.videoWidth, v.videoHeight);
+  } finally {
+    stream.getTracks().forEach((t) => t.stop());
+  }
+}
+
+async function addImageBlob(blob) {
+  if (!blob || !/^image\//.test(blob.type) || attachments.length >= 3) return;
+  const bmp = await createImageBitmap(blob);
+  attachments.push(await toJpeg(bmp, bmp.width, bmp.height));
+  updateChip();
+  askText.focus();
+}
+
+$('shot-btn').addEventListener('click', async () => {
+  try {
+    attachments.push(await captureScreen());
+    updateChip();
+    askText.placeholder = 'GÖRÜNTÜ HAZIR: SORUNUZU YAZIN YA DA SÖYLEYİN';
+    askText.focus();
+  } catch (err) {
+    showNotice('Ekran görüntüsü alınamadı: ' + (err.message || 'izin verilmedi'));
+  }
+});
+document.addEventListener('paste', (e) => {
+  const items = e.clipboardData ? [...e.clipboardData.items] : [];
+  const img = items.find((i) => i.type.startsWith('image/'));
+  if (img) { e.preventDefault(); addImageBlob(img.getAsFile()); }
+});
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  [...(e.dataTransfer ? e.dataTransfer.files : [])].forEach((f) => addImageBlob(f));
+});
+
+// ---------- Mikrofon aç / kapat (üst şerit) ----------
+$('ind-mic').addEventListener('click', async () => {
+  if (!overlay.hidden) return startAssistant(true);
+  if (!micOff) {
+    micOff = true;
+    goSleep();
+    engine.stop();
+    showNotice('🎙️ Mikrofon kapatıldı. Alkış ve ses dinlenmiyor; açmak için tekrar tıklayın.');
+  } else {
+    try {
+      await engine.start();
+      engine.setSensitivity(sens.value);
+      micOff = false;
+      showNotice('🎙️ Mikrofon açıldı.');
+    } catch (err) {
+      showNotice('Mikrofon açılamadı: ' + errorMessage(err));
+    }
+  }
+  updateIndicators(null);
+});

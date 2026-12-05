@@ -6,17 +6,17 @@
 //       sesi "parlak" olmalı (alkış tiz/geniş bantlı, konuşma ağırlıklı pes).
 // İki onaylı alkış arası 0,2–0,8 sn ise 'double-clap' mesajı gönderilir.
 
-const MIN_GAP = 0.2;
-const MAX_GAP = 0.8;
+const MIN_GAP = 0.15;
+const MAX_GAP = 1.0;
 const ATTACK_WINDOW = 0.02;  // tepe RMS'inin toplandığı süre
-const DECAY_DEADLINE = 0.15; // bu süre içinde sönmezse alkış değil
+const DECAY_DEADLINE = 0.2;  // bu süre içinde sönmezse alkış değil
 const DECAY_RATIO = 0.3;     // tepe RMS'inin bu oranının altına düşmeli
 const REFRACTORY = 0.12;     // yankının ikinci alkış sayılmaması için
-const RISE_FACTOR = 4;       // ~10 ms öncesine göre RMS en az bu kat artmalı
+const RISE_FACTOR = 3;       // ~10 ms öncesine göre RMS en az bu kat artmalı
 const HISTORY = 4;           // ~10 ms (4 blok)
 // Parlaklık: türev enerjisi / sinyal enerjisi = 4·sin²(π·f/sr).
 // Ağırlık merkezi ~1,5 kHz'in altındaki sesler (konuşma, vurma, tok darbeler) elenir.
-const MIN_CENTROID_HZ = 1500;
+const MIN_CENTROID_HZ = 1300;
 const MIN_BRIGHTNESS = 4 * Math.sin((Math.PI * MIN_CENTROID_HZ) / sampleRate) ** 2;
 
 class ClapDetector extends AudioWorkletProcessor {

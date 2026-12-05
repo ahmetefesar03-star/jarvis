@@ -56,6 +56,27 @@ async function cached(key, ttlMs, fn) {
   return value;
 }
 
+// Harita arama kutusu: dünya genelinde en fazla 8 sonuç.
+async function searchPlaces(name) {
+  const q = String(name || '').trim().slice(0, 80);
+  if (q.length < 2) return [];
+  const out = [];
+  const hit = lookupPlace(q);
+  if (hit) out.push({ ad: hit.ad, bolge: '', ulke: 'Türkiye', lat: hit.lat, lon: hit.lon });
+  const list = await cached('ara:' + q.toLocaleLowerCase('tr-TR'), 3600_000, async () => {
+    const g = JSON.parse(await fetchText(`${URLS.geocode}?name=${encodeURIComponent(q)}&count=10&language=tr&format=json`));
+    return g && Array.isArray(g.results) ? g.results : [];
+  });
+  const rank = (r) => ({ PPLC: 4, PPLA: 3, PPLA2: 2, PPL: 1 }[r.feature_code] || 0);
+  const sorted = list.slice().sort((a, b) => (rank(b) - rank(a)) || ((b.population || 0) - (a.population || 0)));
+  for (const r of sorted) {
+    if (out.length >= 8) break;
+    if (out.some((o) => Math.abs(o.lat - r.latitude) < 0.05 && Math.abs(o.lon - r.longitude) < 0.05)) continue;
+    out.push({ ad: r.name, bolge: r.admin1 || '', ulke: r.country || '', lat: r.latitude, lon: r.longitude });
+  }
+  return out;
+}
+
 // ---------- Hava (Open-Meteo) ----------
 const WMO = {
   0: ['açık', 'sun'], 1: ['az bulutlu', 'sun'], 2: ['parçalı bulutlu', 'cloud'], 3: ['kapalı', 'cloud'],
@@ -107,10 +128,20 @@ async function forecastFor(place, days, hourly) {
   return JSON.parse(await fetchText(`${URLS.forecast}?${q}`));
 }
 
+// Şehir adı ya da haritadan seçilmiş { ad, lat, lon } kabul eder.
+const isPlace = (x) => x && typeof x === 'object' && Number.isFinite(Number(x.lat)) && Number.isFinite(Number(x.lon));
+const placeKey = (x) => (isPlace(x)
+  ? `@${Number(x.lat).toFixed(3)},${Number(x.lon).toFixed(3)}`
+  : (String(x || '').trim() || 'İstanbul').toLocaleLowerCase('tr-TR'));
+async function placeOf(x) {
+  if (isPlace(x)) return { ad: String(x.ad || 'Seçilen konum').slice(0, 60), ulke: x.ulke, lat: Number(x.lat), lon: Number(x.lon) };
+  return resolvePlace(String(x || '').trim() || 'İstanbul');
+}
+
 async function getWeather(city) {
-  const name = String(city || '').trim() || 'İstanbul';
-  return cached('hava:' + name.toLocaleLowerCase('tr-TR'), 10 * 60_000, async () => {
-    const place = await resolvePlace(name);
+  const name = isPlace(city) ? city.ad : (String(city || '').trim() || 'İstanbul');
+  return cached('hava:' + placeKey(city), 10 * 60_000, async () => {
+    const place = await placeOf(city);
     if (!place) return { hata: `"${name}" adlı yer bulunamadı.` };
     const f = await forecastFor(place, 3, false);
     const c = f.current || {};
@@ -143,9 +174,9 @@ async function getWeather(city) {
 
 // Hava detayı penceresi: 24 saatlik ve 7 günlük tahmin.
 async function getForecast(city) {
-  const name = String(city || '').trim() || 'İstanbul';
-  return cached('tahmin:' + name.toLocaleLowerCase('tr-TR'), 15 * 60_000, async () => {
-    const place = await resolvePlace(name);
+  const name = isPlace(city) ? city.ad : (String(city || '').trim() || 'İstanbul');
+  return cached('tahmin:' + placeKey(city), 15 * 60_000, async () => {
+    const place = await placeOf(city);
     if (!place) return { hata: `"${name}" adlı yer bulunamadı.` };
     const f = await forecastFor(place, 7, true);
     const d = f.daily || {};
@@ -201,42 +232,80 @@ async function binanceTicker(symbol) {
   return { fiyat: last, degisim: Number(t.priceChangePercent) || 0 };
 }
 
-// Anlık piyasa fiyatları. Önce Binance (saniyelik), olmazsa ExchangeRate-API (günlük).
+// ---------- Döviz (canlı) ----------
+// Binance'te işlem gören kurlar saniyelik güncellenir; diğerleri doları canlı, çaprazı günlük kurdan hesaplanır.
+const BINANCE_PAIRS = {
+  USD: ['USDTTRY'], EUR: ['EURUSDT', 'USDTTRY'], GBP: ['GBPUSDT', 'USDTTRY'],
+  ALTIN: ['PAXGUSDT', 'USDTTRY'], BTC: ['BTCUSDT'], ETH: ['ETHUSDT'],
+};
+const EXTRA = ['CHF', 'JPY', 'CAD', 'AUD', 'SAR', 'AED', 'CNY', 'RUB', 'AZN'];
+
+async function erRates() {
+  return cached('erapi', 3600_000, async () => {
+    const j = JSON.parse(await fetchText(`${URLS.erapi}/v6/latest/USD`, 8000));
+    if (!j || !j.rates || !j.rates.TRY) throw new Error('günlük kur yok');
+    return j;
+  });
+}
+
 async function getLiveRates() {
-  return cached('canli-kur', 30_000, async () => {
+  return cached('canli-kur', 4_000, async () => {
     try {
-      const [usdt, eur, gbp, paxg, btc] = await Promise.allSettled(
-        ['USDTTRY', 'EURUSDT', 'GBPUSDT', 'PAXGUSDT', 'BTCUSDT'].map(binanceTicker));
-      if (usdt.status !== 'fulfilled') throw usdt.reason;
-      const u = usdt.value;
-      const cross = (r) => (r.status === 'fulfilled'
-        ? { fiyat: r.value.fiyat * u.fiyat, degisim: ((1 + r.value.degisim / 100) * (1 + u.degisim / 100) - 1) * 100 }
-        : null);
-      const rates = { USD: { fiyat: u.fiyat, degisim: u.degisim }, EUR: cross(eur), GBP: cross(gbp) };
-      const g = cross(paxg);
-      if (g) rates.ALTIN = { fiyat: g.fiyat / GRAM_PER_OUNCE, degisim: g.degisim };
-      if (btc.status === 'fulfilled') rates.BTC = { fiyat: btc.value.fiyat, degisim: btc.value.degisim, birim: '$' };
-      let gecmis = [];
+      const syms = ['USDTTRY', 'EURUSDT', 'GBPUSDT', 'PAXGUSDT', 'BTCUSDT', 'ETHUSDT'];
+      const res = await Promise.allSettled(syms.map(binanceTicker));
+      const t = Object.fromEntries(syms.map((sym, i) => [sym, res[i].status === 'fulfilled' ? res[i].value : null]));
+      const u = t.USDTTRY;
+      if (!u) throw res[0].reason;
+      const cross = (r) => (r ? { fiyat: r.fiyat * u.fiyat, degisim: ((1 + r.degisim / 100) * (1 + u.degisim / 100) - 1) * 100, canli: true } : null);
+      const rates = { USD: { fiyat: u.fiyat, degisim: u.degisim, canli: true }, EUR: cross(t.EURUSDT), GBP: cross(t.GBPUSDT) };
+      const g = cross(t.PAXGUSDT);
+      if (g) rates.ALTIN = { ...g, fiyat: g.fiyat / GRAM_PER_OUNCE };
+      if (t.BTCUSDT) rates.BTC = { fiyat: t.BTCUSDT.fiyat, degisim: t.BTCUSDT.degisim, birim: '$', canli: true };
+      if (t.ETHUSDT) rates.ETH = { fiyat: t.ETHUSDT.fiyat, degisim: t.ETHUSDT.degisim, birim: '$', canli: true };
       try {
-        const k = JSON.parse(await fetchText(`${URLS.binance}/api/v3/klines?symbol=USDTTRY&interval=1h&limit=24`, 6000));
-        gecmis = (Array.isArray(k) ? k : []).map((row) => Number(row[4])).filter((v) => Number.isFinite(v));
-      } catch { /* grafik olmadan devam */ }
-      return { kaynak: 'Binance (anlık piyasa, USDT/TRY)', zaman: new Date().toISOString(), kurlar: rates, gecmis };
+        const er = await erRates();
+        for (const c of EXTRA) if (er.rates[c]) rates[c] = { fiyat: u.fiyat / er.rates[c], degisim: null, canli: false };
+      } catch { /* ek kurlar olmadan devam */ }
+      let gecmis = [];
+      try { gecmis = (await getRateHistory('USD', '24h')).noktalar.map((p) => p.v); } catch { /* grafik olmadan */ }
+      return { kaynak: 'Binance (canlı piyasa)', zaman: new Date().toISOString(), kurlar: rates, gecmis };
     } catch (err) {
-      const j = JSON.parse(await fetchText(`${URLS.erapi}/v6/latest/USD`, 8000));
-      if (!j || !j.rates || !j.rates.TRY) throw err;
+      const j = await erRates().catch(() => { throw err; });
       const tr = j.rates.TRY;
+      const kurlar = { USD: { fiyat: tr, degisim: null, canli: false } };
+      for (const c of ['EUR', 'GBP', ...EXTRA]) if (j.rates[c]) kurlar[c] = { fiyat: tr / j.rates[c], degisim: null, canli: false };
       return {
         kaynak: 'ExchangeRate-API (günlük)',
         zaman: j.time_last_update_utc ? new Date(j.time_last_update_utc).toISOString() : new Date().toISOString(),
-        kurlar: {
-          USD: { fiyat: tr, degisim: null },
-          EUR: j.rates.EUR ? { fiyat: tr / j.rates.EUR, degisim: null } : null,
-          GBP: j.rates.GBP ? { fiyat: tr / j.rates.GBP, degisim: null } : null,
-        },
+        kurlar,
         gecmis: [],
       };
     }
+  });
+}
+
+// Grafik verisi: aralık → Binance mum aralığı ve sayısı.
+const RANGES = { '1h': ['1m', 60, 30_000], '24h': ['15m', 96, 120_000], '7d': ['2h', 84, 600_000], '30d': ['12h', 60, 1800_000] };
+async function getRateHistory(code, range) {
+  const pairs = BINANCE_PAIRS[code];
+  const r = RANGES[range] || RANGES['24h'];
+  if (!pairs) return { kod: code, aralik: range, noktalar: [], not: 'Bu kur için grafik yok (günlük kur).' };
+  return cached(`gecmis:${code}:${range}`, r[2], async () => {
+    const series = await Promise.all(pairs.map(async (sym) => {
+      const k = JSON.parse(await fetchText(`${URLS.binance}/api/v3/klines?symbol=${sym}&interval=${r[0]}&limit=${r[1]}`, 6000));
+      return new Map((Array.isArray(k) ? k : []).map((row) => [Number(row[0]), Number(row[4])]).filter(([, v]) => Number.isFinite(v)));
+    }));
+    const [first, ...rest] = series;
+    const noktalar = [];
+    for (const [t, v] of first) {
+      let val = v;
+      let ok = true;
+      for (const m of rest) { if (m.has(t)) val *= m.get(t); else ok = false; }
+      if (!ok) continue;
+      if (code === 'ALTIN') val /= GRAM_PER_OUNCE;
+      noktalar.push({ t, v: val });
+    }
+    return { kod: code, aralik: range, noktalar };
   });
 }
 
@@ -354,4 +423,4 @@ async function getNews({ categories, exclude, limit } = {}) {
   };
 }
 
-module.exports = { getWeather, getForecast, resolvePlace, getMarkets, getLiveRates, getTcmb, wikiLookup, getNews, parseTcmb, parseFeed, wmo };
+module.exports = { getWeather, getForecast, resolvePlace, searchPlaces, getRateHistory, getMarkets, getLiveRates, getTcmb, wikiLookup, getNews, parseTcmb, parseFeed, wmo };

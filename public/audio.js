@@ -14,11 +14,11 @@ export class AudioEngine {
   }
 
   get running() {
-    return Boolean(this.ctx && this.ctx.state === 'running');
+    return Boolean(this.stream && this.ctx && this.ctx.state === 'running');
   }
 
   async start() {
-    if (this.ctx) { // zaten kurulu: yalnızca sesi sürdür (kullanıcı tıklamasıyla)
+    if (this.stream) { // zaten kurulu: yalnızca sesi sürdür (kullanıcı tıklamasıyla)
       await this.ctx.resume();
       return;
     }
@@ -41,8 +41,11 @@ export class AudioEngine {
     const track = this.stream.getAudioTracks()[0];
     if (track) track.addEventListener('ended', () => this.onEnded && this.onEnded());
 
-    this.ctx = new AudioContext();
-    await this.ctx.audioWorklet.addModule('clap-worklet.js');
+    // Ses bağlamı mikrofon kapatılınca da korunur (Jarvis'in sesi onu kullanır).
+    if (!this.ctx) {
+      this.ctx = new AudioContext();
+      await this.ctx.audioWorklet.addModule('clap-worklet.js');
+    }
 
     const src = this.ctx.createMediaStreamSource(this.stream);
 
@@ -68,20 +71,46 @@ export class AudioEngine {
       else if (m.type === 'debug' && this.onDebug) this.onDebug(m);
     };
 
+    // Konuşma tanıma için ikinci akış: gürültü bastırma + otomatik kazanç açık (alçak sesi de duyar).
+    try {
+      this.speechStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
+      const ssrc = this.ctx.createMediaStreamSource(this.speechStream);
+      this.speechAnalyser = this.ctx.createAnalyser();
+      this.speechAnalyser.fftSize = 1024;
+      ssrc.connect(this.speechAnalyser);
+    } catch {
+      this.speechStream = null; // olmazsa ham akış kullanılır
+    }
+
     if (this.ctx.state === 'suspended') {
       // Kullanıcı tıklaması olmadan izin verilmeyebilir; takılmamak için kısa süre bekle.
       await Promise.race([this.ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 800))]);
     }
   }
 
+  // Mikrofonu tamamen bırakır (Windows'taki mikrofon simgesi de kapanır). start() ile yeniden açılır.
+  stop() {
+    if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
+    if (this.speechStream) this.speechStream.getTracks().forEach((t) => t.stop());
+    if (this.clapNode) { try { this.clapNode.disconnect(); } catch { /* yok say */ } }
+    this.stream = null;
+    this.speechStream = null;
+    this.analyser = null;
+    this.speechAnalyser = null;
+    this.clapNode = null;
+  }
+
   setSensitivity(value) {
     if (this.clapNode) this.clapNode.port.postMessage({ type: 'sensitivity', value: Number(value) });
   }
 
-  // 0..1 arası mikrofon seviyesi (-60 dB → 0, -10 dB → 1)
-  getLevel() {
-    if (!this.analyser) return 0;
-    this.analyser.getFloatTimeDomainData(this.buf);
+  // 0..1 arası mikrofon seviyesi (-60 dB → 0, -10 dB → 1). speech=true: konuşma akışından.
+  getLevel(speech = false) {
+    const an = speech && this.speechAnalyser ? this.speechAnalyser : this.analyser;
+    if (!an) return 0;
+    an.getFloatTimeDomainData(this.buf);
     let sum = 0;
     for (let i = 0; i < this.buf.length; i++) sum += this.buf[i] * this.buf[i];
     const rms = Math.sqrt(sum / this.buf.length);
