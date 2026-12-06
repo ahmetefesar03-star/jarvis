@@ -5,6 +5,8 @@
 
 const BASE = (process.env.JARVIS_TEST_GEMINI_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '');
 const DEFAULT_MODEL = 'gemini-2.5-flash';
+// Biri yoğunsa sırayla denenecek ücretsiz modeller (her birinin ayrı sınırı var)
+const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash-lite'];
 
 class CloudError extends Error {
   constructor(message, kind) { super(message); this.kind = kind; } // kind: key | quota | model | net | other
@@ -29,7 +31,7 @@ async function listModels(key) {
     .filter((id) => /^gemini-/.test(id) && !/(image|tts|audio|live|embed|vision|thinking-exp|learnlm|robotics|computer)/i.test(id));
   const ver = (id) => { const m = id.match(/gemini-(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
   const score = (id) => ver(id) * 10 + (/flash/.test(id) && !/lite/.test(id) ? 3 : /pro/.test(id) ? 2 : /lite/.test(id) ? 1 : 0)
-    - (/(preview|exp|latest)/.test(id) ? 0.5 : 0);
+    - (/(preview|exp)/.test(id) ? 15 : /latest/.test(id) ? 0.5 : 0); // önizleme modelleri sık sık "yoğun" olur
   return [...new Set(ids)].sort((a, b) => score(b) - score(a));
 }
 
@@ -61,13 +63,13 @@ async function chatOnce({ key, model, messages, tools, signal, onText, noReason 
   }
   if (!r.ok) {
     const t = await r.text().catch(() => '');
-    if (r.status === 429) throw new CloudError('Gemini günlük ücretsiz sınırı doldu.', 'quota');
+    if (r.status === 429) throw new CloudError(`Gemini ücretsiz sınırı doldu (${model}).`, 'quota');
     if (r.status === 401 || r.status === 403 || /API key/i.test(t)) throw new CloudError('Gemini anahtarı geçersiz. AYARLAR → Beyin bölümünden yeniden girin.', 'key');
     if (r.status === 404 || /not found|not supported/i.test(t)) throw new CloudError(`Gemini modeli (${model}) bulunamadı.`, 'model');
     if (r.status === 400 && /reasoning/i.test(t) && body.reasoning_effort) {
       return chatOnce({ key, model, messages, tools, signal, onText, noReason: true }); // bu model düşünme ayarını desteklemiyor
     }
-    if (r.status >= 500) throw new CloudError('Gemini şu an yoğun.', 'net');
+    if (r.status >= 500) throw new CloudError(`Google'ın ${model} modeli şu an yoğun (HTTP ${r.status}). Biraz sonra yeniden deneyin.`, 'net');
     throw new CloudError(`Gemini hatası (${r.status}): ${t.slice(0, 160)}`, 'other');
   }
   const dec = new TextDecoder();
@@ -101,4 +103,4 @@ async function chatOnce({ key, model, messages, tools, signal, onText, noReason 
   return { role: 'assistant', content, tool_calls: tool_calls.length ? tool_calls : undefined };
 }
 
-module.exports = { BASE, DEFAULT_MODEL, CloudError, listModels, pickBest, toTools, chatOnce };
+module.exports = { BASE, DEFAULT_MODEL, FALLBACK_MODELS, CloudError, listModels, pickBest, toTools, chatOnce };

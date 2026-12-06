@@ -962,12 +962,41 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
   // ---------- Bedava bulut beyni (Gemini) ----------
   const cconv = { messages: [] };
   let cloudDownUntil = 0;
+  let cloudList = null; // anahtarla kullanılabilen modeller (önbellek)
   async function cloudModel(refresh) {
     if (cfg('cloudModel') && !refresh) return cfg('cloudModel');
-    const list = await cloud.listModels(cfg('cloudKey'));
-    const m = cloud.pickBest(list);
+    cloudList = await cloud.listModels(cfg('cloudKey'));
+    const m = cloud.pickBest(cloudList);
     store.set({ cloudModel: m });
     return m;
+  }
+  // Google bir modelde "yoğun" (503) ya da dakikalık sınır (429) derse aynı model bir kez daha,
+  // sonra sırayla diğer ücretsiz modeller denenir. Çalışan model hatırlanır.
+  async function cloudCall(opts) {
+    const first = opts.model || await cloudModel(false);
+    if (!cloudList) { try { cloudList = await cloud.listModels(cfg('cloudKey')); } catch { cloudList = []; } }
+    const stable = (m) => !/(preview|exp)/.test(m);
+    const rest = [...cloud.FALLBACK_MODELS, ...cloudList.filter(stable), ...cloudList]
+      .filter((m) => m !== first && (!cloudList.length || cloudList.includes(m)));
+    const cands = [...new Set([first, ...rest])].slice(0, 6);
+    let lastErr;
+    for (const model of cands) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (opts.signal && opts.signal.aborted) throw new AbortedError();
+        try {
+          const msg = await cloud.chatOnce({ ...opts, key: cfg('cloudKey'), model });
+          if (model !== cfg('cloudModel')) store.set({ cloudModel: model });
+          msg.model = model;
+          return msg;
+        } catch (err) {
+          if (!(err instanceof cloud.CloudError) || err.kind === 'key' || err.kind === 'other' && !/400/.test(err.message)) throw err;
+          lastErr = err;
+          if (err.kind === 'net' && attempt === 0) { await new Promise((r) => setTimeout(r, 700)); continue; }
+          break; // sonraki model
+        }
+      }
+    }
+    throw lastErr || new cloud.CloudError('Gemini cevap vermedi.', 'net');
   }
   async function cloudAgentLoop(emit, signal, text, images) {
     const evidence = { text: '', wiki: new Map() };
@@ -1000,17 +1029,9 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
         if (signal.aborted) throw new AbortedError();
         let emitted = false;
         const scenes = createSceneFilter({ emitText: (v) => { if (v.trim()) emitted = true; emit({ t: 'text', v }); }, emitVisual: (v) => emit({ t: 'visual', v }), evidence });
-        let msg;
-        try {
-          msg = await cloud.chatOnce({ key: cfg('cloudKey'), model, messages: [{ role: 'system', content: sys }, ...cconv.messages], tools, signal, onText: (d) => scenes.push(d) });
-        } catch (err) {
-          if (err instanceof cloud.CloudError && err.kind === 'model' && step === 0) { // model adı değişmiş: yenisini seç
-            model = await cloudModel(true);
-            step--;
-            continue;
-          }
-          throw err;
-        }
+        const msg = await cloudCall({ model, messages: [{ role: 'system', content: sys }, ...cconv.messages], tools, signal, onText: (d) => scenes.push(d) });
+        model = msg.model;
+        delete msg.model;
         scenes.flush();
         if (!msg.tool_calls && !emitted) {
           const plain = String(msg.content || '').replace(/\[\[[\s\S]*?\]\]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1256,7 +1277,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
         console.error('Gemini hatası:', err && err.message);
         if (err instanceof cloud.CloudError) {
           if (err.kind === 'quota') cloudDownUntil = Date.now() + 15 * 60_000;
-          else if (err.kind === 'net') cloudDownUntil = Date.now() + 60_000;
+          else if (err.kind === 'net') cloudDownUntil = Date.now() + 20_000;
           await runLocal(err.kind === 'quota' ? '🆓 Gemini günlük sınırı doldu, bilgisayardaki beyin cevaplıyor'
             : err.kind === 'key' ? '⚠️ Gemini anahtarı geçersiz (AYARLAR → Beyin), bilgisayardaki beyin cevaplıyor'
               : '🆓 Gemini\'ye ulaşılamadı, bilgisayardaki beyin cevaplıyor');
@@ -1420,7 +1441,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       if (!local.has(st.models, cfg('localModel'))) return res.json({ ok: false, message: `${cfg('localModel')} indirilmemiş. "Modeli indir"e basın.` });
       let text = '';
       await local.chatOnce({ model: cfg('localModel'), messages: [{ role: 'user', content: 'Bana Türkçe tek cümleyle merhaba de.' }], signal: AbortSignal.timeout(180_000), onText: (d) => { text += d; } });
-      res.json({ ok: Boolean(text.trim()), sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.trim().slice(0, 200) || '(boş cevap)' });
+      res.json({ ok: Boolean(text.trim()), sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.replace(/\[\[[\s\S]*?\]\]/g, '').trim().slice(0, 200) || '(boş cevap)' });
     } catch (err) {
       res.json({ ok: false, message: err.message });
     }
@@ -1429,11 +1450,11 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     if (!cfg('cloudKey')) return res.json({ ok: false, message: 'Önce Gemini anahtarını girip kaydedin.' });
     const t0 = Date.now();
     try {
-      const model = await cloudModel(true);
+      await cloudModel(true);
       let text = '';
-      await cloud.chatOnce({ key: cfg('cloudKey'), model, messages: [{ role: 'user', content: 'Bana Türkçe tek samimi cümleyle merhaba de.' }], signal: AbortSignal.timeout(60_000), onText: (d) => { text += d; } });
+      const { model } = await cloudCall({ messages: [{ role: 'user', content: 'Bana Türkçe tek samimi cümleyle merhaba de.' }], signal: AbortSignal.timeout(60_000), onText: (d) => { text += d; } });
       cloudDownUntil = 0;
-      res.json({ ok: Boolean(text.trim()), model, sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.trim().slice(0, 200) || '(boş cevap)' });
+      res.json({ ok: Boolean(text.trim()), model, sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.replace(/\[\[[\s\S]*?\]\]/g, '').trim().slice(0, 200) || '(boş cevap)' });
     } catch (err) {
       res.json({ ok: false, message: err.message });
     }
