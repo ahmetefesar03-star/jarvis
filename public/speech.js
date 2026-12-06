@@ -87,7 +87,7 @@ export class CloudRecognizer {
           if (elapsed > 8000) finish();           // hiç konuşulmadı
         } else if (lv < th - 0.05) {
           silentMs += 50;
-          if (silentMs >= 1400) finish();         // sustu (düşünürken verilen kısa araları bölmez)
+          if (silentMs >= 1100) finish();         // sustu
         } else silentMs = 0;
         if (elapsed > 20000) finish();            // en fazla 20 sn
       }, 50);
@@ -286,7 +286,12 @@ export class Speaker {
       const m = this.buffer.match(/[.!?…]+["'”’)\]]*\s+|\n+/);
       let cut = -1;
       if (m) cut = m.index + m[0].length;
-      else if (this.buffer.length > 220) {
+      else if (this.pending === 0 && !this.speaking && this.buffer.length > 70) {
+        // İlk parça: uzun cümlenin bitmesini beklemeden virgülden başla (Jarvis daha çabuk konuşmaya başlar).
+        const i = this.buffer.lastIndexOf(', ');
+        if (i > 40) cut = i + 2;
+      }
+      if (cut < 0 && this.buffer.length > 220) {
         // Noktalama yoksa uzun parçayı virgül/boşluktan böl.
         const i = Math.max(this.buffer.lastIndexOf(', ', 220), this.buffer.lastIndexOf(' ', 220));
         if (i > 40) cut = i + 1;

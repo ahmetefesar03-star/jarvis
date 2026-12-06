@@ -32,7 +32,7 @@ while (($l = [Console]::In.ReadLine()) -ne $null) {
 }
 `;
 
-const KEYS = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, PGUP: 33, PGDN: 34, SPACE: 32, ESC: 27, ENTER: 13, VOLUP: 175, VOLDOWN: 174, PLAYPAUSE: 179, NEXT: 176, PREV: 177 };
+const KEYS = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, PGUP: 33, PGDN: 34, SPACE: 32, ESC: 27, ENTER: 13, VOLUP: 175, VOLDOWN: 174, MUTE: 173, PLAYPAUSE: 179, NEXT: 176, PREV: 177 };
 
 let proc = null;
 function ensure() {

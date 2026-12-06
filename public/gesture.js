@@ -4,8 +4,14 @@
 //  🤏 Başparmak + işaret   → tıkla (basılı tutup gezdirirsen sürükle)
 //  ✌️ İki parmak yukarı/aşağı → kaydır
 //  ✋ Elini hızla sağa/sola → sayfa çevir (sonraki / önceki)
-//  ✋ Açık el 1 sn sabit    → Jarvis dinlesin
-//  ✊ Yumruk 0,7 sn         → Jarvis sussun
+//  ✋ Elini hızla yukarı/aşağı → sayfa yukarı / aşağı
+//  ✋ Açık el yarım sn sabit → Jarvis dinlesin
+//  ✊ Yumruk                → Jarvis sussun
+//  👍 Başparmak yukarı      → onayla · yoksa oynat/duraklat
+//  👎 Başparmak aşağı       → vazgeç · yoksa Esc
+//  🤟 İşaret + serçe        → Jarvis ekrana baksın
+//  🤙 Başparmak + serçe     → sonraki şarkı
+//  🖖 Üç parmak yukarı/aşağı → sesi aç / kıs
 
 const TIP = [4, 8, 12, 16, 20];
 const PIP = [3, 6, 10, 14, 18];
@@ -48,7 +54,7 @@ export class GestureControl {
     const opts = (delegate) => ({
       baseOptions: { modelAssetPath: '/vendor/hand_landmarker.task', delegate },
       runningMode: 'VIDEO', numHands: 1,
-      minHandDetectionConfidence: 0.6, minHandPresenceConfidence: 0.6, minTrackingConfidence: 0.5,
+      minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.4,
     });
     try {
       this.landmarker = await HandLandmarker.createFromOptions(files, opts('GPU'));
@@ -70,7 +76,7 @@ export class GestureControl {
     this._makeOverlay();
     this.running = true;
     // Pencere arkada kalsa da çalışsın diye zamanlayıcıyla (≈30 kare/sn)
-    this.timer = setInterval(() => this._tick(), 33);
+    this.timer = setInterval(() => this._tick(), 16); // yeni kare gelir gelmez işlenir
     this.onStatus('');
   }
 
@@ -134,44 +140,64 @@ export class GestureControl {
     const [, iE, mE, rE, pE] = ext;
     const thumbOut = d2(P[4], P[17]) > size * 0.9;
     const pinchD = d2(P[4], P[8]) / size;
+    const thumbUp = thumbOut && P[4].y < P[3].y && P[3].y < P[2].y && P[2].y - P[4].y > size * 0.45;
+    const thumbDown = thumbOut && P[4].y > P[3].y && P[3].y > P[2].y && P[4].y - P[2].y > size * 0.45;
     let pose = 'other';
     if (iE && mE && rE && pE) pose = 'palm';
-    else if (!iE && !mE && !rE && !pE && !thumbOut) pose = 'fist';
+    else if (!iE && !mE && !rE && !pE) pose = thumbUp ? 'like' : thumbDown ? 'dislike' : thumbOut ? 'other' : 'fist';
+    else if (iE && mE && rE && !pE) pose = 'three';
+    else if (iE && !mE && !rE && pE) pose = 'rock';
+    else if (!iE && !mE && !rE && pE && thumbOut) pose = 'shaka';
     else if (iE && mE && !rE && !pE) pose = 'two';
     else if (iE && !rE && !pE) pose = 'point';
 
-    // --- Sayfa çevirme: açık elin hızlı yatay hareketi ---
+    // --- Sayfa çevirme: açık elin hızlı hareketi (sağ/sol: sayfa, yukarı/aşağı: sayfa yukarı/aşağı) ---
     const c = P[9];
     this.hist.push({ x: c.x, y: c.y, t: now, pose });
-    while (this.hist.length && now - this.hist[0].t > 320) this.hist.shift();
-    if (pose === 'palm' && now - this.lastSwipe > 900 && this.hist.length > 4) {
+    while (this.hist.length && now - this.hist[0].t > 260) this.hist.shift();
+    if (pose === 'palm' && now - this.lastSwipe > 600 && this.hist.length > 3) {
       const h0 = this.hist[0];
       const dx = c.x - h0.x;
       const dy = c.y - h0.y;
-      if (Math.abs(dx) > 0.2 && Math.abs(dy) < 0.12 && this.hist.every((h) => h.pose === 'palm')) {
+      const allPalm = this.hist.every((h) => h.pose === 'palm');
+      let dir = '';
+      if (allPalm && Math.abs(dx) > 0.15 && Math.abs(dy) < Math.abs(dx) * 0.6) dir = dx > 0 ? 'right' : 'left';
+      else if (allPalm && Math.abs(dy) > 0.15 && Math.abs(dx) < Math.abs(dy) * 0.6) dir = dy > 0 ? 'down' : 'up';
+      if (dir) {
         this.lastSwipe = now;
         this.poseSince = now;
         this.poseFired = true; // kaydırma "açık el bekleme" sayılmasın
-        const dir = dx > 0 ? 'right' : 'left';
-        this._flash(dir === 'right' ? '⟶ Sonraki sayfa' : '⟵ Önceki sayfa');
+        this._flash({ right: '⟶ Sonraki sayfa', left: '⟵ Önceki sayfa', up: '⇡ Sayfa yukarı', down: '⇣ Sayfa aşağı' }[dir]);
         this.onAction('swipe', { dir });
         return;
       }
     }
 
-    // --- Sabit duruşlar: açık el (dinle), yumruk (sus) ---
+    // --- Sabit duruşlar ---
     if (pose !== this.pose) { this.pose = pose; this.poseSince = now; this.poseFired = false; }
-    const still = this.hist.length > 3 && Math.hypot(c.x - this.hist[0].x, c.y - this.hist[0].y) < 0.04;
-    if (!this.poseFired && pose === 'palm' && still && now - this.poseSince > 1000) {
-      this.poseFired = true;
-      this._flash('✋ Dinliyorum');
-      this.onAction('listen');
+    const still = this.hist.length > 2 && Math.hypot(c.x - this.hist[0].x, c.y - this.hist[0].y) < 0.05;
+    const held = now - this.poseSince;
+    const fire = (name, text) => { this.poseFired = true; this._flash(text); this.onAction(name); };
+    if (!this.poseFired) {
+      if (pose === 'palm' && still && held > 550) fire('listen', '✋ Dinliyorum');
+      else if (pose === 'fist' && held > 400) fire('stop', '✊ Sustum');
+      else if (pose === 'like' && held > 350) fire('like', '👍 Tamam');
+      else if (pose === 'dislike' && held > 350) fire('dislike', '👎 Vazgeç');
+      else if (pose === 'rock' && held > 450) fire('look', '🤟 Ekrana bakıyorum');
+      else if (pose === 'shaka' && held > 400) fire('next', '🤙 Sonraki şarkı');
     }
-    if (!this.poseFired && pose === 'fist' && now - this.poseSince > 700) {
-      this.poseFired = true;
-      this._flash('✊ Sustum');
-      this.onAction('stop');
-    }
+
+    // --- Üç parmak: ses aç/kıs ---
+    if (pose === 'three') {
+      const y = P[12].y;
+      if (this.volY == null) this.volY = y;
+      if (Math.abs(y - this.volY) > 0.035) {
+        const up = y < this.volY;
+        this.onAction('volume', { up });
+        this._flash(up ? '🔊 Ses +' : '🔉 Ses −');
+        this.volY = y;
+      }
+    } else this.volY = null;
 
     // --- İki parmak: kaydırma ---
     if (pose === 'two') {
@@ -189,7 +215,7 @@ export class GestureControl {
       const tx = Math.max(0, Math.min(1, (P[8].x - 0.2) / 0.6));
       const ty = Math.max(0, Math.min(1, (P[8].y - 0.15) / 0.55));
       const dist = Math.hypot(tx - this.cursor.x, ty - this.cursor.y);
-      const a = Math.min(0.85, 0.18 + dist * 6); // küçük titremeleri yut, büyük hareketi hemen izle
+      const a = Math.min(0.9, 0.3 + dist * 8); // küçük titremeleri yut, büyük hareketi hemen izle
       if (!this.cursor.ok) { this.cursor.x = tx; this.cursor.y = ty; }
       // Tıklarken imleç kaymasın
       const k = this.pinch && !this.dragging ? 0.05 : a;
@@ -208,10 +234,10 @@ export class GestureControl {
       this.cursor.ok = false;
     }
 
-    if (!this.pinch && pinchD < 0.25) {
+    if (!this.pinch && pinchD < 0.28) {
       this.pinch = true;
       this.pinchAt = now;
-    } else if (this.pinch && pinchD > 0.38) {
+    } else if (this.pinch && pinchD > 0.36) {
       this.pinch = false;
       if (this.dragging) { this.onAction('up'); this.dragging = false; }
       else if (now - this.pinchAt < 600) { this.onAction('click', { x: this.cursor.x, y: this.cursor.y }); }
@@ -254,7 +280,7 @@ export class GestureControl {
     ctx.shadowBlur = 0;
     ctx.fillStyle = 'rgba(95,208,228,0.9)';
     ctx.font = '11px ui-monospace, monospace';
-    const names = { palm: 'AÇIK EL', fist: 'YUMRUK', two: 'KAYDIR', point: 'İMLEÇ', other: 'EL' };
+    const names = { palm: 'AÇIK EL', fist: 'YUMRUK', two: 'KAYDIR', point: 'İMLEÇ', three: 'SES', like: 'ONAY', dislike: 'VAZGEÇ', rock: 'EKRANA BAK', shaka: 'SONRAKİ', other: 'EL' };
     ctx.fillText((this.pinch ? 'TIKLA' : names[this.pose] || 'EL') + (this.mode === 'pc' ? ' · FARE' : ''), 10, H - 10);
   }
 }

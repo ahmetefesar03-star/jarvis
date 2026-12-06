@@ -8,6 +8,7 @@ const OLLAMA = (process.env.JARVIS_TEST_OLLAMA_URL || 'http://127.0.0.1:11434').
 // Araç çağırabilen ve Türkçe konuşabilen modeller (kullanıcının ekran kartına göre seçilir).
 const LOCAL_MODELS = [
   { id: 'qwen3:8b', ad: 'Qwen3 8B: önerilen (5 GB)' },
+  { id: 'qwen3:14b', ad: 'Qwen3 14B: daha akıllı, güçlü ekran kartı ister (9 GB)' },
   { id: 'qwen2.5:7b', ad: 'Qwen2.5 7B: hızlı (4,7 GB)' },
   { id: 'qwen3:4b', ad: 'Qwen3 4B: zayıf bilgisayar için (2,6 GB)' },
   { id: 'llama3.1:8b', ad: 'Llama 3.1 8B (4,9 GB)' },
@@ -74,6 +75,15 @@ async function status() {
   } catch {
     return { running: false };
   }
+}
+
+// Modeli önceden belleğe yükler: ilk soruda beklenmesin.
+async function warm(model) {
+  try {
+    const st = await status();
+    if (!st.running || !has(st.models, model)) return;
+    await ollamaFetch('/api/chat', { model, messages: [], keep_alive: '60m' });
+  } catch { /* yok say */ }
 }
 
 const has = (models, id) => models.some((m) => m === id || m === id + ':latest' || (id.endsWith(':latest') && m === id.slice(0, -7)));
@@ -198,4 +208,4 @@ async function chatStream(body, model, tools, signal, onText, onAny) {
   return { role: 'assistant', content: content.replace(/<think>[\s\S]*?<\/think>/g, '').trim(), tool_calls: toolCalls.length ? toolCalls : undefined };
 }
 
-module.exports = { OLLAMA, LOCAL_MODELS, VISION_MODEL, status, ensureRunning, has, pull, ndjson, toOllamaTools, chatOnce, LocalError };
+module.exports = { OLLAMA, LOCAL_MODELS, VISION_MODEL, status, ensureRunning, warm, has, pull, ndjson, toOllamaTools, chatOnce, LocalError };

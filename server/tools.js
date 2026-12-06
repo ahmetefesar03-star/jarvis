@@ -226,6 +226,19 @@ function toolDefinitions() {
       },
     },
     {
+      name: 'media_control',
+      description: 'Bilgisayarın sesini ve çalan müziği/videoyu anında yönetir: sesi aç/kıs/kapat, oynat/duraklat, sonraki/önceki parça. Spotify, YouTube vb. hepsinde çalışır.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          islem: { type: 'string', enum: ['ses_ac', 'ses_kis', 'sessiz', 'oynat_duraklat', 'sonraki', 'onceki'] },
+          adim: { type: 'integer', minimum: 1, maximum: 25, description: 'Ses aç/kıs için kaç adım (her adım yaklaşık yüzde 2). Varsayılan 5.' },
+        },
+        required: ['islem'],
+        additionalProperties: false,
+      },
+    },
+    {
       name: 'run_command',
       description: (IS_WIN ? 'Windows PowerShell' : 'Kabuk') + ' komutu çalıştırır ve çıktısını döndürür: dosya listeleme/okuma/oluşturma/silme, sistem bilgisi, ses düzeyi, program başlatma vb. ' +
         'Her çalıştırmadan önce kullanıcıya ekranda onay sorulur; reddederse komut çalışmaz. Çalışma klasörü kullanıcının ana klasörüdür. ' +
@@ -332,6 +345,17 @@ async function runTool(name, input, ctx) {
       if (!Number.isInteger(seconds) || seconds < 1 || seconds > 86400) return { error: 'Süre 1 saniye ile 24 saat arasında olmalı.' };
       ctx.emit({ t: 'timer', seconds, label });
       return { result: `Zamanlayıcı kuruldu: ${seconds} saniye sonra "${label}".` };
+    }
+    case 'media_control': {
+      const input = require('./input-helper');
+      const map = { ses_ac: 'VOLUP', ses_kis: 'VOLDOWN', sessiz: 'MUTE', oynat_duraklat: 'PLAYPAUSE', sonraki: 'NEXT', onceki: 'PREV' };
+      const k = map[inp.islem];
+      if (!k) return { error: 'Bilinmeyen işlem.' };
+      const n = /^ses_/.test(inp.islem) ? Math.max(1, Math.min(25, Number(inp.adim) || 5)) : 1;
+      let ok = true;
+      for (let i = 0; i < n; i++) ok = input.send({ a: 'key', k }) && ok;
+      if (!ok) return { error: 'Bu işlem yalnızca Windows\'ta çalışır.' };
+      return { result: `Yapıldı: ${inp.islem}${n > 1 ? ` (${n} adım)` : ''}.` };
     }
     case 'run_command': {
       const command = String(inp.command || '').trim();

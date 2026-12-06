@@ -1809,8 +1809,31 @@ const gesture = new GestureControl({
         else { const sc = scrollableAt(document.elementFromPoint(gesture.cursor.x * window.innerWidth, gesture.cursor.y * window.innerHeight)); if (sc) sc.scrollBy({ top: -d.d / 3 }); }
         break;
       case 'swipe':
-        if (!pc && calMonth !== null && !$('clock-modal').hidden) { $(d.dir === 'right' ? 'cal-next' : 'cal-prev').click(); break; }
-        postInput({ a: 'key', k: d.dir === 'right' ? 'RIGHT' : 'LEFT' });
+        if (!pc && calMonth !== null && !$('clock-modal').hidden && (d.dir === 'right' || d.dir === 'left')) { $(d.dir === 'right' ? 'cal-next' : 'cal-prev').click(); break; }
+        postInput({ a: 'key', k: { right: 'RIGHT', left: 'LEFT', up: 'PGUP', down: 'PGDN' }[d.dir] });
+        break;
+      case 'like': {
+        const yes = document.querySelector('#confirm-box:not([hidden]) .primary, #confirm-yes');
+        if (yes && yes.offsetParent) yes.click(); else postInput({ a: 'key', k: 'PLAYPAUSE' });
+        break;
+      }
+      case 'dislike': {
+        const no = document.querySelector('#confirm-no');
+        if (no && no.offsetParent) no.click();
+        else if (document.querySelector('.modal:not([hidden])')) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        else postInput({ a: 'key', k: 'ESC' });
+        break;
+      }
+      case 'look':
+        cancelAll();
+        handleUserText('Ekrana bak, ne görüyorsun? Kısaca anlat.', session);
+        break;
+      case 'next':
+        postInput({ a: 'key', k: 'NEXT' });
+        break;
+      case 'volume':
+        postInput({ a: 'key', k: d.up ? 'VOLUP' : 'VOLDOWN' });
+        postInput({ a: 'key', k: d.up ? 'VOLUP' : 'VOLDOWN' });
         break;
       case 'listen':
         if (state === 'konusuyor') listenTurn({ barge: true, base: idleBase });
