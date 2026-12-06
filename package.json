@@ -1,7 +1,7 @@
 {
   "name": "jarvis",
   "productName": "JARVIS",
-  "version": "2.13.1",
+  "version": "2.13.2",
   "description": "Türkçe sesli kişisel asistan",
   "main": "main.js",
   "private": true,

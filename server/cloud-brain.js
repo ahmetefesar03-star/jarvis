@@ -54,12 +54,32 @@ async function chatOnce({ key, model, messages, tools, signal, onText, noReason 
   if (tools && tools.length) body.tools = tools;
   // Gemini 2.5: düşünmeyi kısa tut (hızlı cevap)
   if (!noReason && /gemini-2\.5/.test(model) && !/pro/.test(model)) body.reasoning_effort = 'none';
+  // Takılan bağlantıyı bekleme: 12 sn'de cevap başlamazsa ya da akış 20 sn durursa bu deneme bırakılır.
+  const ac = new AbortController();
+  let stalled = false;
+  let idle;
+  const arm = (ms) => { clearTimeout(idle); idle = setTimeout(() => { stalled = true; ac.abort(); }, ms); };
+  const onAbort = () => ac.abort();
+  if (signal) { if (signal.aborted) ac.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
+  const slowErr = () => Object.assign(new CloudError(`Google'ın ${model} modeli cevap vermedi (zaman aşımı).`, 'net'), { timeout: true });
+  arm(12_000);
+  try {
+    return await doChat();
+  } catch (err) {
+    if (stalled && !(signal && signal.aborted)) throw slowErr();
+    throw err;
+  } finally {
+    clearTimeout(idle);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+
+  async function doChat() {
   let r;
   try {
-    r = await fetch(`${BASE}/chat/completions`, { method: 'POST', headers: headers(key), body: JSON.stringify(body), signal });
+    r = await fetch(`${BASE}/chat/completions`, { method: 'POST', headers: headers(key), body: JSON.stringify(body), signal: ac.signal });
   } catch (err) {
-    if (signal && signal.aborted) throw err;
-    throw new CloudError('Google\'a ulaşılamadı.', 'net');
+    if (stalled || (signal && signal.aborted)) throw err;
+    throw new CloudError('Google\'a ulaşılamadı. İnternet bağlantısını kontrol edin.', 'net');
   }
   if (!r.ok) {
     const t = await r.text().catch(() => '');
@@ -76,7 +96,9 @@ async function chatOnce({ key, model, messages, tools, signal, onText, noReason 
   let buf = '';
   let content = '';
   const calls = [];
+  arm(20_000);
   for await (const chunk of r.body) {
+    arm(20_000);
     buf += dec.decode(chunk, { stream: true });
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
@@ -101,6 +123,7 @@ async function chatOnce({ key, model, messages, tools, signal, onText, noReason 
   }
   const tool_calls = calls.filter(Boolean).filter((c) => c.function.name);
   return { role: 'assistant', content, tool_calls: tool_calls.length ? tool_calls : undefined };
+  }
 }
 
 module.exports = { BASE, DEFAULT_MODEL, FALLBACK_MODELS, CloudError, listModels, pickBest, toTools, chatOnce };

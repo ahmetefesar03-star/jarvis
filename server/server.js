@@ -962,6 +962,8 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
   // ---------- Bedava bulut beyni (Gemini) ----------
   const cconv = { messages: [] };
   let cloudDownUntil = 0;
+  const trErr = (err) => (err && (err.name === 'TimeoutError' || /aborted due to timeout|operation was aborted/i.test(err.message)))
+    ? 'Zaman aşımı: cevap çok uzun sürdü. İnterneti kontrol edip yeniden deneyin.' : String((err && err.message) || err);
   let cloudList = null; // anahtarla kullanılabilen modeller (önbellek)
   async function cloudModel(refresh) {
     if (cfg('cloudModel') && !refresh) return cfg('cloudModel');
@@ -980,7 +982,9 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       .filter((m) => m !== first && (!cloudList.length || cloudList.includes(m)));
     const cands = [...new Set([first, ...rest])].slice(0, 6);
     let lastErr;
+    let timeouts = 0;
     for (const model of cands) {
+      if (timeouts >= 2) break; // iki model üst üste takıldıysa sorun büyük ihtimalle bağlantıda: daha fazla bekletme
       for (let attempt = 0; attempt < 2; attempt++) {
         if (opts.signal && opts.signal.aborted) throw new AbortedError();
         try {
@@ -991,11 +995,13 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
         } catch (err) {
           if (!(err instanceof cloud.CloudError) || err.kind === 'key' || err.kind === 'other' && !/400/.test(err.message)) throw err;
           lastErr = err;
-          if (err.kind === 'net' && attempt === 0) { await new Promise((r) => setTimeout(r, 700)); continue; }
+          if (err.kind === 'net' && !err.timeout && attempt === 0) { await new Promise((r) => setTimeout(r, 700)); continue; }
+          if (err.timeout) { timeouts++; if (opts.onSlow && timeouts < 2) opts.onSlow(model); }
           break; // sonraki model
         }
       }
     }
+    if (lastErr && lastErr.timeout) throw Object.assign(new cloud.CloudError('Google\'ın sunucuları cevap vermiyor ya da bağlantı çok yavaş. İnterneti, VPN\'i ya da antivirüs/güvenlik duvarını kontrol edin; biraz sonra yeniden deneyin.', 'net'), { timeout: true });
     throw lastErr || new cloud.CloudError('Gemini cevap vermedi.', 'net');
   }
   async function cloudAgentLoop(emit, signal, text, images) {
@@ -1029,7 +1035,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
         if (signal.aborted) throw new AbortedError();
         let emitted = false;
         const scenes = createSceneFilter({ emitText: (v) => { if (v.trim()) emitted = true; emit({ t: 'text', v }); }, emitVisual: (v) => emit({ t: 'visual', v }), evidence });
-        const msg = await cloudCall({ model, messages: [{ role: 'system', content: sys }, ...cconv.messages], tools, signal, onText: (d) => scenes.push(d) });
+        const msg = await cloudCall({ model, messages: [{ role: 'system', content: sys }, ...cconv.messages], tools, signal, onText: (d) => scenes.push(d), onSlow: () => emit({ t: 'status', v: '⏳ Gemini yavaş, başka model deneniyor…' }) });
         model = msg.model;
         delete msg.model;
         scenes.flush();
@@ -1443,7 +1449,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       await local.chatOnce({ model: cfg('localModel'), messages: [{ role: 'user', content: 'Bana Türkçe tek cümleyle merhaba de.' }], signal: AbortSignal.timeout(180_000), onText: (d) => { text += d; } });
       res.json({ ok: Boolean(text.trim()), sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.replace(/\[\[[\s\S]*?\]\]/g, '').trim().slice(0, 200) || '(boş cevap)' });
     } catch (err) {
-      res.json({ ok: false, message: err.message });
+      res.json({ ok: false, message: trErr(err) });
     }
   });
   app.post('/api/cloud/test', async (req, res) => {
@@ -1452,11 +1458,11 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     try {
       await cloudModel(true);
       let text = '';
-      const { model } = await cloudCall({ messages: [{ role: 'user', content: 'Bana Türkçe tek samimi cümleyle merhaba de.' }], signal: AbortSignal.timeout(60_000), onText: (d) => { text += d; } });
+      const { model } = await cloudCall({ messages: [{ role: 'user', content: 'Bana Türkçe tek samimi cümleyle merhaba de.' }], signal: AbortSignal.timeout(120_000), onText: (d) => { text += d; } });
       cloudDownUntil = 0;
       res.json({ ok: Boolean(text.trim()), model, sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.replace(/\[\[[\s\S]*?\]\]/g, '').trim().slice(0, 200) || '(boş cevap)' });
     } catch (err) {
-      res.json({ ok: false, message: err.message });
+      res.json({ ok: false, message: trErr(err) });
     }
   });
   app.post('/api/local/install', (req, res) => {
