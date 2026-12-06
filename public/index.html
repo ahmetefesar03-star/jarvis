@@ -281,7 +281,27 @@
       <h2 id="settings-title">Ayarlar</h2>
 
       <section>
-        <h3>Claude <span class="sub2">(Jarvis'in beyni)</span></h3>
+        <h3>Beyin <span class="sub2">(bedava ve sınırsız seçenek var)</span></h3>
+        <label class="field">Jarvis kimle düşünsün?
+          <select id="set-brain">
+            <option value="karma">🆓 Bedava (bilgisayarımda) · "Claude'a sor" dersem Claude</option>
+            <option value="yerel">🆓 Yalnızca bedava (hiç kredi harcama)</option>
+            <option value="claude">Claude (ücretli) · kredi biterse bedavaya geç</option>
+          </select>
+        </label>
+        <label class="field">Bedava model
+          <select id="set-local-model"></select>
+        </label>
+        <p id="local-status" class="test-line">Durum denetleniyor…</p>
+        <button id="local-install" type="button" class="wide">1) Ollama'yı indir ve kur (bedava, bir kez)</button>
+        <button id="local-pull" type="button" class="wide">2) Modeli indir</button>
+        <button id="local-vision" type="button" class="wide">Görüntü modelini indir (kamera ve ekran için, 6 GB)</button>
+        <div id="local-bar" class="local-bar" hidden><div id="local-bar-fill"></div></div>
+        <p class="help">Bedava modeller bu bilgisayarda çalışır: hesap, kredi, sınır yok. İnternet yalnızca hava, kur ve haber için kullanılır.</p>
+      </section>
+
+      <section>
+        <h3>Claude <span class="sub2">(isteğe bağlı, ücretli)</span></h3>
         <label class="field">API anahtarı
           <input id="set-claude-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-...">
         </label>

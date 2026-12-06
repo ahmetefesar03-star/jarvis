@@ -478,3 +478,6 @@ body[data-state="dinliyor"] .mic-btn { color: var(--accent); text-shadow: 0 0 10
 .cam-card:hover { border-color: rgba(95, 208, 228, 0.5); }
 .cam-card video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
 .cam-off { font-size: 0.7rem; letter-spacing: 0.25em; color: rgba(95, 208, 228, 0.7); }
+/* 2.9: bedava beyin indirme çubuğu */
+.local-bar { height: 6px; margin-top: 8px; border-radius: 3px; background: rgba(95, 208, 228, 0.12); overflow: hidden; }
+#local-bar-fill { height: 100%; width: 0; background: #5fd0e4; transition: width 0.3s; }

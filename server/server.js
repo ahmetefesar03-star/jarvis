@@ -14,6 +14,7 @@ const { toolDefinitions, runTool, setAppsFile } = require('./tools');
 const contacts = require('./contacts');
 const { createSceneFilter, CITIES } = require('./scenes');
 const data = require('./data-tools');
+const local = require('./local-brain');
 
 const Anthropic = AnthropicModule.default || AnthropicModule;
 
@@ -28,6 +29,8 @@ const MAX_STEPS = 12;
 const CONFIRM_TIMEOUT_MS = 60_000;
 const IDLE_RESET_MS = 30 * 60_000;
 const MAX_HISTORY_ITEMS = 400;
+const BRAINS = new Set(['yerel', 'karma', 'claude']);
+const LOCAL_IDS = new Set(local.LOCAL_MODELS.map((m) => m.id));
 // Sistemdeki ANTHROPIC_* değişkenlerinden etkilenmemek için adresler açıkça verilir (JARVIS_TEST_* yalnızca test içindir).
 const ANTHROPIC_BASE = process.env.JARVIS_TEST_ANTHROPIC_URL || 'https://api.anthropic.com';
 const XI_BASE = (process.env.JARVIS_TEST_ELEVENLABS_URL || 'https://api.elevenlabs.io').replace(/\/+$/, '');
@@ -119,6 +122,8 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       ok: true,
       keysConfigured: { claude: Boolean(cfg('claudeKey')) },
       model: cfg('model'),
+      brain: cfg('brain'),
+      localModel: cfg('localModel'),
       web: cfg('web'),
       tts: ttsReady(),
       stt: Boolean(cfg('xiKey')),
@@ -136,6 +141,9 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       xiVoiceName: cfg('xiVoiceName'),
       xiModel: cfg('xiModel'),
       model: cfg('model'),
+      brain: cfg('brain'),
+      localModel: cfg('localModel'),
+      localModels: local.LOCAL_MODELS,
       web: cfg('web'),
       confirmAlways: cfg('confirmAlways'),
       homeCity: cfg('homeCity'),
@@ -157,6 +165,8 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     }
     if (typeof b.model === 'string' && MODELS.has(b.model)) out.model = b.model;
     if (typeof b.xiModel === 'string' && XI_MODELS.has(b.xiModel)) out.xiModel = b.xiModel;
+    if (typeof b.brain === 'string' && BRAINS.has(b.brain)) out.brain = b.brain;
+    if (typeof b.localModel === 'string' && LOCAL_IDS.has(b.localModel)) out.localModel = b.localModel;
     if (typeof b.xiVoiceId === 'string') out.xiVoiceId = b.xiVoiceId.trim().slice(0, 100);
     if (typeof b.xiVoiceName === 'string') out.xiVoiceName = b.xiVoiceName.trim().slice(0, 100);
     if (typeof b.web === 'boolean') out.web = b.web;
@@ -861,7 +871,71 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
   const conv = { messages: [], lastActive: 0 };
   let activeTurn = null;
   const pendingConfirms = new Map();
-  const resetConversation = () => { conv.messages = []; conv.lastActive = 0; conv.screenSeen = false; conv.system = null; conv.tools = null; };
+  const lconv = { messages: [] }; // bedava beynin geçmişi (Ollama biçiminde)
+  const resetConversation = () => {
+    conv.messages = []; conv.lastActive = 0; conv.screenSeen = false; conv.system = null; conv.tools = null;
+    lconv.messages = [];
+  };
+
+  // Claude'a ulaşılamadığında (kredi bitti, anahtar yok, sınır doldu, bağlantı yok) bedava beyne geçilir.
+  const claudeUnavailable = (err) => err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError
+    || err instanceof Anthropic.RateLimitError || err instanceof Anthropic.InternalServerError || err instanceof Anthropic.APIConnectionError
+    || err instanceof Anthropic.NotFoundError || (err instanceof Anthropic.BadRequestError && /credit balance|billing|purchase credits/i.test(apiMessage(err)));
+  let claudeDownUntil = 0; // kredi bitmişse bir süre Claude hiç denenmez (bekleme olmasın)
+
+  async function localAgentLoop(emit, signal, text, images) {
+    const evidence = { text: '', wiki: new Map() };
+    const sys = systemPrompt() + `
+
+# Bedava mod
+- Şu an kullanıcının bilgisayarında çalışan yerel bir modelsin. İnternette arama aracın yok; güncel bilgi gerekirse araçları (hava, kur, haber, Vikipedi) kullan.
+- Kısa ve net konuş, en fazla 3-4 cümle. Yalnızca Türkçe yaz.`;
+    const msgUser = { role: 'user', content: text };
+    let model = cfg('localModel');
+    let tools = local.toOllamaTools(toolDefinitions());
+    if (images.length) {
+      const st = await local.status();
+      if (st.running && local.has(st.models, local.VISION_MODEL)) {
+        msgUser.images = images.map((im) => im.data);
+        model = local.VISION_MODEL;
+        tools = []; // görüntü modeli yalnızca bakıp anlatır
+      } else {
+        msgUser.content += '\n(Not: Kullanıcı bir görüntü gönderdi ama görüntü modeli kurulu değil. Görüntüyü göremediğini ve AYARLAR → Beyin → "Görüntü modelini indir" düğmesine basması gerektiğini kısaca söyle.)';
+      }
+    }
+    if (lconv.messages.length > 40) lconv.messages.splice(0, lconv.messages.length - 30);
+    // Eski görüntüler yerel modeli yavaşlatır: geçmişte yalnızca metin tutulur.
+    for (const m of lconv.messages) delete m.images;
+    const base = lconv.messages.length;
+    lconv.messages.push(msgUser);
+    const confirm = (info) => {
+      if (cfg('confirmAlways') || images.length) return waitForConfirm(emit, signal, info);
+      emit({ t: 'status', v: `⚙️ ${info.title}` });
+      return Promise.resolve(true);
+    };
+    try {
+      for (let step = 0; step < MAX_STEPS; step++) {
+        if (signal.aborted) throw new AbortedError();
+        const scenes = createSceneFilter({ emitText: (v) => emit({ t: 'text', v }), emitVisual: (v) => emit({ t: 'visual', v }), evidence });
+        const msg = await local.chatOnce({ model, messages: [{ role: 'system', content: sys }, ...lconv.messages], tools, signal, onText: (d) => scenes.push(d) });
+        scenes.flush();
+        lconv.messages.push(msg);
+        if (!msg.tool_calls) return;
+        for (const tc of msg.tool_calls) {
+          const fn = tc.function || {};
+          let args = fn.arguments;
+          if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
+          const out = await runTool(fn.name, args || {}, { emit, signal, confirm, evidence, homeCity: cfg('homeCity'), home: home() });
+          if (signal.aborted) throw new AbortedError();
+          lconv.messages.push({ role: 'tool', tool_name: fn.name, content: String(out.error ? 'HATA: ' + out.error : out.result).slice(0, 12000) });
+        }
+      }
+      emit({ t: 'text', v: ' Bu iş çok fazla adım gerektirdi, burada durdum efendim.' });
+    } catch (err) {
+      lconv.messages.length = base;
+      throw err;
+    }
+  }
 
   function waitForConfirm(emit, signal, { title, detail }) {
     return new Promise((resolve, reject) => {
@@ -962,9 +1036,6 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
   }
 
   app.post('/api/chat', async (req, res) => {
-    if (!cfg('claudeKey')) {
-      return res.status(503).json({ error: 'no_key', message: 'Claude API anahtarı girilmemiş. Sağ üstteki Ayarlar düğmesinden ekleyin.' });
-    }
     let text = req.body && typeof req.body.text === 'string' ? req.body.text.trim() : '';
     if (!text || text.length > MAX_CHARS) return res.status(400).json({ error: 'bad_request', message: 'Geçersiz istek.' });
     const images = (Array.isArray(req.body.images) ? req.body.images : []).slice(0, 3).filter((im) => im
@@ -987,28 +1058,58 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     res.flushHeaders();
     const emit = (ev) => { if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(ev) + '\n'); };
 
-    const base = conv.messages.length;
-    // Geçmiş yalnızca sona eklenerek büyür (önceki mesajlar asla değiştirilmez). Saat bilgisi mesaja eklenir.
     const now = new Date();
     const stamp = `[Şu an: ${now.toLocaleDateString('tr-TR', { dateStyle: 'full' })}, saat ${now.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}]`;
     text = `${stamp}\n${text}`;
-    conv.messages.push({
-      role: 'user',
-      content: images.length
-        ? [...images.map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.type, data: im.data } })), { type: 'text', text }]
-        : text,
-    });
-    if (images.length) conv.screenSeen = true;
+
+    // Hangi beyin? yerel: hep bedava · claude: Claude, olmazsa bedava · karma: bedava, "Claude'a sor" denirse Claude.
+    const brain = cfg('brain');
+    const wantsClaude = brain === 'claude' || (brain === 'karma' && /claude/i.test(text));
+    const useClaude = wantsClaude && cfg('claudeKey') && Date.now() > claudeDownUntil;
+
+    const runLocal = async (note) => {
+      if (note) emit({ t: 'status', v: note });
+      try {
+        await localAgentLoop(emit, ac.signal, text, images);
+        conv.lastActive = Date.now();
+      } catch (err) {
+        if (ac.signal.aborted || err instanceof AbortedError || (err && err.name === 'AbortError')) return;
+        console.error('Yerel model hatası:', err && err.message);
+        emit({ t: 'error', v: err instanceof local.LocalError ? err.message : 'Bilgisayardaki yapay zekâ cevap veremedi, tekrar dener misiniz?' });
+      }
+    };
+
     try {
-      await agentLoop(emit, ac.signal);
-      conv.lastActive = Date.now();
-    } catch (err) {
-      conv.messages.length = base; // tamamlanmayan turu geri al
-      if (err instanceof RefusalError) {
-        emit({ t: 'text', v: ' Üzgünüm efendim, bu isteğe yanıt veremiyorum.' });
-      } else if (!(ac.signal.aborted || err instanceof AbortedError || err instanceof Anthropic.APIUserAbortError)) {
-        console.error('Claude hatası:', err && err.message ? err.message : err);
-        emit({ t: 'error', v: describeError(err) });
+      if (!useClaude) {
+        await runLocal(wantsClaude && !cfg('claudeKey') ? '🆓 Claude anahtarı yok, bedava beyin cevaplıyor' : '');
+        return;
+      }
+      const base = conv.messages.length;
+      // Geçmiş yalnızca sona eklenerek büyür (önceki mesajlar asla değiştirilmez). Saat bilgisi mesaja eklenir.
+      conv.messages.push({
+        role: 'user',
+        content: images.length
+          ? [...images.map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.type, data: im.data } })), { type: 'text', text }]
+          : text,
+      });
+      if (images.length) conv.screenSeen = true;
+      try {
+        await agentLoop(emit, ac.signal);
+        conv.lastActive = Date.now();
+      } catch (err) {
+        conv.messages.length = base; // tamamlanmayan turu geri al
+        if (err instanceof RefusalError) {
+          emit({ t: 'text', v: ' Üzgünüm efendim, bu isteğe yanıt veremiyorum.' });
+        } else if (!(ac.signal.aborted || err instanceof AbortedError || err instanceof Anthropic.APIUserAbortError)) {
+          console.error('Claude hatası:', err && err.message ? err.message : err);
+          if (claudeUnavailable(err)) {
+            const credit = err instanceof Anthropic.BadRequestError || err instanceof Anthropic.AuthenticationError;
+            claudeDownUntil = Date.now() + (credit ? 60 * 60_000 : 2 * 60_000);
+            await runLocal(credit ? '🆓 Claude kredisi yok, bedava beyin cevaplıyor' : '🆓 Claude\'a ulaşılamadı, bedava beyin cevaplıyor');
+          } else {
+            emit({ t: 'error', v: describeError(err) });
+          }
+        }
       }
     } finally {
       emit({ t: 'done' });
@@ -1016,6 +1117,41 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       if (activeTurn === turn) activeTurn = null;
       markDone();
     }
+  });
+
+  // ---------- Bedava beyin (Ollama) ----------
+  app.get('/api/local/status', async (req, res) => {
+    const st = await local.status();
+    res.json({ ...st, model: cfg('localModel'), modelReady: st.running && local.has(st.models, cfg('localModel')),
+      vision: local.VISION_MODEL, visionReady: st.running && local.has(st.models, local.VISION_MODEL) });
+  });
+  let pulling = null;
+  app.post('/api/local/pull', async (req, res) => {
+    const model = req.body && req.body.model;
+    if (model !== local.VISION_MODEL && !LOCAL_IDS.has(model)) return res.status(400).json({ message: 'Geçersiz model.' });
+    if (pulling) return res.status(409).json({ message: 'Zaten bir model iniyor.' });
+    res.status(200).set({ 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.flushHeaders();
+    const ac = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+    pulling = model;
+    try {
+      let last = -1;
+      await local.pull(model, (p) => {
+        if (p.yuzde !== last || !p.yuzde) { last = p.yuzde; res.write(JSON.stringify(p) + '\n'); }
+      }, ac.signal);
+      res.write(JSON.stringify({ bitti: true }) + '\n');
+    } catch (err) {
+      const raw = String(err && err.message) + ' ' + String(err && err.cause && err.cause.code);
+      res.write(JSON.stringify({ hata: /fetch failed|ECONNREFUSED/i.test(raw) ? 'Ollama açık değil. Önce Ollama\'yı kurup açın.' : String(err.message || err).slice(0, 200) }) + '\n');
+    } finally {
+      pulling = null;
+      res.end();
+    }
+  });
+  app.post('/api/local/install', (req, res) => {
+    require('./tools').openUrl('https://ollama.com/download/windows');
+    res.json({ ok: true });
   });
 
   app.post('/api/confirm', (req, res) => {

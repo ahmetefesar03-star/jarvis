@@ -569,8 +569,8 @@ async function checkSetup() {
     notes.push('Jarvis sunucusuna ulaşılamadı.');
   }
   if (health) {
-    if (!health.keysConfigured || !health.keysConfigured.claude) {
-      notes.push('Claude API anahtarı girilmemiş: sağ üstteki AYARLAR\'dan ekleyin.');
+    if (health.brain === 'claude' && (!health.keysConfigured || !health.keysConfigured.claude)) {
+      notes.push('Claude API anahtarı girilmemiş: AYARLAR\'dan ekleyin ya da bedava beyni seçin.');
     }
     if (recognizer instanceof CloudRecognizer) {
       recognizer.enabled = Boolean(health.stt);
@@ -652,6 +652,77 @@ async function refreshXiStatus() {
   }
 }
 
+// ---------- Bedava beyin (Ollama) ayarları ----------
+async function refreshLocal() {
+  const el = $('local-status');
+  try {
+    const st = await (await fetch('/api/local/status')).json();
+    $('local-install').hidden = st.running;
+    $('local-pull').hidden = !st.running || st.modelReady;
+    $('local-pull').textContent = `2) Modeli indir (${$('set-local-model').value || st.model})`;
+    $('local-vision').hidden = !st.running || st.visionReady;
+    if (!st.running) { el.textContent = '✗ Ollama kurulu değil ya da kapalı. 1. düğmeyle indirip kurun; kurulunca burası kendiliğinden yenilenir.'; el.className = 'test-line err'; }
+    else if (!st.modelReady) { el.textContent = `Ollama çalışıyor (${st.version}). Şimdi modeli indirin.`; el.className = 'test-line'; }
+    else { el.textContent = `✓ Bedava beyin hazır (${st.model})${st.visionReady ? ' · görüntü modeli de hazır' : ''}. Sınırsız konuşabilirsiniz.`; el.className = 'test-line ok'; }
+    return st;
+  } catch {
+    el.textContent = 'Durum alınamadı.';
+    return null;
+  }
+}
+let localPoll = 0;
+$('local-install').addEventListener('click', async () => {
+  await fetch('/api/local/install', { method: 'POST' }).catch(() => {});
+  $('local-status').textContent = 'İndirme sayfası açıldı: OllamaSetup.exe\'yi indirip kurun. Kurulum bitince burası kendiliğinden yenilenir…';
+  clearInterval(localPoll);
+  localPoll = setInterval(async () => {
+    if (settingsBox.hidden) return clearInterval(localPoll);
+    const st = await refreshLocal();
+    if (st && st.running) clearInterval(localPoll);
+  }, 4000);
+});
+async function pullModel(model, btn) {
+  btn.disabled = true;
+  const bar = $('local-bar');
+  const fill = $('local-bar-fill');
+  const el = $('local-status');
+  bar.hidden = false;
+  fill.style.width = '0%';
+  try {
+    const r = await fetch('/api/local/pull', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || 'İndirilemedi.');
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        if (!line.trim()) continue;
+        const p = JSON.parse(line);
+        if (p.hata) throw new Error(p.hata);
+        if (p.yuzde != null) { fill.style.width = p.yuzde + '%'; el.textContent = `⬇ ${model} iniyor… %${p.yuzde}`; el.className = 'test-line'; }
+      }
+    }
+    await refreshLocal();
+  } catch (err) {
+    el.textContent = '✗ ' + err.message;
+    el.className = 'test-line err';
+  } finally {
+    btn.disabled = false;
+    bar.hidden = true;
+  }
+}
+$('local-pull').addEventListener('click', (e) => pullModel($('set-local-model').value, e.currentTarget));
+$('local-vision').addEventListener('click', (e) => pullModel('qwen2.5vl:7b', e.currentTarget));
+$('set-local-model').addEventListener('change', async () => {
+  await postJson('/api/settings', { localModel: $('set-local-model').value }).catch(() => {});
+  refreshLocal();
+});
+
 async function openSettings() {
   settingsMessage('');
   fillDevices();
@@ -665,6 +736,11 @@ async function openSettings() {
     setXiKey.value = '';
     setXiKey.placeholder = st.xiKeySet ? `Kayıtlı (${st.xiKeyHint}). Değiştirmek için yenisini yapıştırın` : 'ElevenLabs anahtarı';
     setModel.value = st.model;
+    $('set-brain').value = st.brain || 'karma';
+    const lm = $('set-local-model');
+    lm.replaceChildren(...(st.localModels || []).map((m) => Object.assign(document.createElement('option'), { value: m.id, textContent: m.ad })));
+    lm.value = st.localModel;
+    refreshLocal();
     setXiModel.value = st.xiModel;
     setWeb.checked = Boolean(st.web);
     setCity.value = st.homeCity || '';
@@ -693,6 +769,8 @@ async function saveSettings() {
   const sel = setVoice.selectedOptions[0];
   const body = {
     model: setModel.value,
+    brain: $('set-brain').value,
+    localModel: $('set-local-model').value || undefined,
     xiModel: setXiModel.value,
     web: setWeb.checked,
     confirmAlways: setConfirm.checked,
@@ -863,7 +941,10 @@ $('set-voice-test').addEventListener('click', (e) => withBusy(e.currentTarget, a
 if (IS_APP) {
   startAssistant(false).then(async () => {
     const h = await fetch('/api/health').then((r) => r.json()).catch(() => null);
-    if (h && (!h.keysConfigured || !h.keysConfigured.claude)) openSettings();
+    if (!h) return;
+    const ls = await fetch('/api/local/status').then((r) => r.json()).catch(() => null);
+    const localOk = ls && ls.modelReady;
+    if (h.brain === 'claude' ? !(h.keysConfigured && h.keysConfigured.claude) : !localOk) openSettings();
   });
 }
 
@@ -957,7 +1038,11 @@ function updateIndicators(health) {
   if (health) {
     const m = String(health.model || '');
     const name = m.includes('haiku') ? 'HAIKU' : m.includes('opus') ? 'OPUS' : m.includes('sonnet') ? 'SONNET' : '—';
-    setIndicator('ind-brain', health.keysConfigured && health.keysConfigured.claude, health.keysConfigured && health.keysConfigured.claude ? name : 'ANAHTAR YOK');
+    if (health.brain === 'claude') {
+      setIndicator('ind-brain', health.keysConfigured && health.keysConfigured.claude, health.keysConfigured && health.keysConfigured.claude ? name : 'ANAHTAR YOK');
+    } else {
+      setIndicator('ind-brain', true, health.brain === 'yerel' ? 'BEDAVA' : 'BEDAVA+CLAUDE');
+    }
   }
 }
 

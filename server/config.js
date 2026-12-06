@@ -17,6 +17,8 @@ const DEFAULTS = {
   xiModel: 'eleven_flash_v2_5',
   homeCity: 'İstanbul',
   sttModel: 'scribe_v1',
+  brain: 'karma',          // yerel: yalnızca bedava model · karma: bedava model, gerektiğinde Claude · claude
+  localModel: 'qwen3:8b',
 };
 
 function createStore(file, safeStorage) {
