@@ -25,3 +25,5 @@ form button, .photo { flex: none; width: 44px; height: 44px; border-radius: 50%;
 form button:disabled { opacity: .4; }
 .nokey { position: fixed; inset: 0; background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; gap: 4px; }
 .nokey[hidden] { display: none; }
+#mic.on { background: rgba(224, 164, 106, 0.35); border-color: #e0a46a; animation: pulse 1s infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(224, 164, 106, 0.2); } }

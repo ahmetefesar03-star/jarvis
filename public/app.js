@@ -297,6 +297,19 @@ async function listenTurn(opts = {}) {
 
 async function handleUserText(text, my) {
   if (my !== session) return;
+  const cz = text.match(/kamera\S*\s*(büyüt|tam ekran|küçült)/i);
+  if (cz && text.length < 50) { // "kamerayı büyüt / küçült"
+    const big = !/küçült/i.test(cz[1]);
+    if (big && !liveStream) await startLive().catch((err) => showNotice(errorMessage(err)));
+    setCamBig(big && Boolean(liveStream));
+    setYou(text);
+    const msg = big ? (liveStream ? 'Kamerayı büyüttüm efendim.' : 'Kamera açılamadı efendim.') : 'Kamerayı küçülttüm efendim.';
+    setBot(msg);
+    speaker.announce(msg);
+    if (stayAwake()) setTimeout(() => { if (my === session) listenTurn(); }, 1200);
+    else setState('uyku');
+    return;
+  }
   const gm = text.match(/el (kontrol|hareket)\S*\s*(aç|kapat|kapa)/i);
   if (gm && text.length < 50) {
     const on = gm[2].toLowerCase().startsWith('aç');
@@ -754,10 +767,23 @@ async function refreshPhone() {
     $('phone-url').textContent = j.urls.length ? j.urls[0].replace(/#k=.*/, '  (karekodda anahtar da var)') : '';
     $('phone-msg').textContent = j.error ? '✗ ' + j.error : j.on && !j.urls.length ? 'Bilgisayar bir Wi-Fi ağına bağlı görünmüyor.' : j.on ? '✓ Telefondan bağlanmaya hazır.' : '';
     $('phone-msg').className = 'test-line ' + (j.error ? 'err' : 'ok');
+    const r = j.remote || {};
+    $('set-phone-remote').checked = Boolean(r.on);
+    const rm = $('phone-remote-msg');
+    const texts = { indiriliyor: '⬇ Tünel programı indiriliyor (ilk sefer, ~1 dk)…', baslatiliyor: '⏳ Uzak bağlantı açılıyor…', acik: '🌍 Her yerden bağlanabilirsiniz. Karekod artık uzak adresi gösteriyor (Jarvis her açıldığında adres değişir, karekodu yeniden okutun).', hata: '✗ ' + (r.error || 'Uzak bağlantı açılamadı.') };
+    rm.textContent = r.on ? (texts[r.status] || '') : '';
+    rm.className = 'test-line ' + (r.status === 'hata' ? 'err' : r.status === 'acik' ? 'ok' : '');
+    clearTimeout(phonePoll);
+    if (r.on && (r.status === 'indiriliyor' || r.status === 'baslatiliyor') && !settingsBox.hidden) phonePoll = setTimeout(refreshPhone, 2000);
   } catch { /* yok say */ }
 }
 $('set-phone').addEventListener('change', async (e) => {
   try { await postJson('/api/phone/enable', { on: e.target.checked }); } catch (err) { $('phone-msg').textContent = '✗ ' + err.message; }
+  refreshPhone();
+});
+let phonePoll = 0;
+$('set-phone-remote').addEventListener('change', async (e) => {
+  try { await postJson('/api/phone/remote', { on: e.target.checked }); } catch (err) { $('phone-remote-msg').textContent = '✗ ' + err.message; }
   refreshPhone();
 });
 $('phone-newkey').addEventListener('click', async () => { await postJson('/api/phone/newkey', {}).catch(() => {}); refreshPhone(); });
@@ -1741,6 +1767,7 @@ async function startLive() {
   v.hidden = false;
   $('cam-off').hidden = true;
   $('cam-state').hidden = false;
+  $('cam-zoom').hidden = false;
   await v.play();
   liveStream.getVideoTracks()[0]?.addEventListener('ended', stopLive); // kamera çıkarıldı
 }
@@ -1752,6 +1779,8 @@ function stopLive() {
   v.hidden = true;
   $('cam-off').hidden = false;
   $('cam-state').hidden = true;
+  $('cam-zoom').hidden = true;
+  setCamBig(false);
 }
 async function liveFrame() {
   const v = $('cam-live');
@@ -1762,7 +1791,17 @@ async function toggleLive() {
   if (liveStream) return stopLive();
   try { await startLive(); showNotice('🎥 Kamera açık: artık her sorunuzda Jarvis kamerayı görür. Kapatmak için karta tıklayın ya da "kamerayı kapat" deyin.'); } catch (err) { showNotice(errorMessage(err)); }
 }
-$('cam-card').addEventListener('click', toggleLive);
+function setCamBig(on) {
+  $('cam-card').classList.toggle('cam-big', on);
+  document.body.classList.toggle('cam-big-on', on);
+  $('cam-zoom').textContent = on ? '✕' : '⛶';
+}
+$('cam-card').addEventListener('click', (e) => {
+  if (e.target.id === 'cam-zoom') { e.stopPropagation(); setCamBig(!$('cam-card').classList.contains('cam-big')); return; }
+  if ($('cam-card').classList.contains('cam-big')) { setCamBig(false); return; } // büyükken tıklamak küçültür
+  toggleLive();
+});
+$('cam-card').addEventListener('dblclick', () => { if (liveStream) setCamBig(true); });
 $('cam-card').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleLive(); } });
 
 const AWAKE_KEY = 'jarvis.awake';

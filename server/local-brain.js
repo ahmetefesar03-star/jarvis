@@ -82,7 +82,7 @@ async function warm(model) {
   try {
     const st = await status();
     if (!st.running || !has(st.models, model)) return;
-    await ollamaFetch('/api/chat', { model, messages: [], keep_alive: '60m' });
+    await ollamaFetch('/api/chat', { model, messages: [], keep_alive: -1 });
   } catch { /* yok say */ }
 }
 
@@ -152,7 +152,7 @@ class LocalError extends Error {}
 
 // Tek bir model çağrısı (akışlı). Metin parçalarını onText'e verir, son mesajı döndürür.
 async function chatOnce({ model, messages, tools, signal, onText, onSlow }) {
-  const body = { model, messages, stream: true, options: { num_ctx: 12288, temperature: 0.6 }, keep_alive: '60m' };
+  const body = { model, messages, stream: true, options: { num_ctx: 8192, temperature: 0.7 }, keep_alive: -1 }; // model bellekte kalsın: her soruda yeniden yüklenmesin
   // İlk açılışta model belleğe yüklenirken bekleme olur: kullanıcıya söyle; 3 dakikada hiç cevap yoksa vazgeç.
   const ac = new AbortController();
   const onAbort = () => ac.abort();

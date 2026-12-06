@@ -57,6 +57,7 @@
     <div id="sys-os" class="sub"></div>
     <section id="cam-card" class="blk cam-card clickable" role="button" tabindex="0" title="Tıklayın: canlı kamerayı aç / kapat">
       <video id="cam-live" muted playsinline hidden></video>
+      <button id="cam-zoom" type="button" class="cam-zoom" title="Kamerayı büyüt / küçült" hidden>⛶</button>
       <div id="cam-off" class="cam-off">🎥 KAMERAYI AÇ</div>
     </section>
     <div class="lbl">KAMERA <span id="cam-state" class="live-dot" hidden>● CANLI · JARVIS GÖRÜYOR</span></div>
@@ -386,6 +387,8 @@
           <img id="phone-qr" class="phone-qr" alt="Telefon bağlantı karekodu">
           <p class="help">Telefonun kamerasıyla karekodu okutun ya da aşağıdaki adresi telefonun tarayıcısına yazın. Ana ekrana ekleyip uygulama gibi kullanabilirsiniz.</p>
           <p id="phone-url" class="phone-url"></p>
+          <label class="check"><input id="set-phone-remote" type="checkbox"> Evin dışından da bağlan (mobil veriyle, her yerden)</label>
+          <p id="phone-remote-msg" class="test-line"></p>
           <button id="phone-newkey" type="button" class="wide">Yeni bağlantı anahtarı (eski telefonların erişimini keser)</button>
         </div>
         <p id="phone-msg" class="test-line"></p>

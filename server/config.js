@@ -20,6 +20,7 @@ const DEFAULTS = {
   brain: 'karma',          // yerel: yalnızca bedava model · karma: bedava model, gerektiğinde Claude · claude
   localModel: 'qwen3:8b',
   phone: false,            // telefondan bağlanma (aynı Wi-Fi)
+  phoneRemote: false,      // evin dışından da (Cloudflare hızlı tüneli)
 };
 
 function createStore(file, safeStorage) {

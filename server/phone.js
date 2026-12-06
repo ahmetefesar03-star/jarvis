@@ -47,7 +47,9 @@ function startPhoneServer({ publicDir, getKey, chatHandler, confirmHandler, onAc
   // Anahtar denetimi (yanlış anahtar denemeleri yavaşlatılır)
   const fails = new Map();
   app.use('/api', express.json({ limit: '12mb' }), (req, res, next) => {
-    const ip = req.socket.remoteAddress || '?';
+    let ip = req.socket.remoteAddress || '?';
+    // Tünelden gelenler bilgisayarın içinden (127.0.0.1) görünür: gerçek adres Cloudflare başlığında
+    if (/^(::ffff:)?127\.0\.0\.1$|^::1$/.test(ip) && req.headers['cf-connecting-ip']) ip = String(req.headers['cf-connecting-ip']);
     const f = fails.get(ip) || { n: 0, t: 0 };
     if (f.n >= 10 && Date.now() - f.t < 60_000) return res.status(429).json({ message: 'Çok fazla yanlış deneme. Bir dakika bekleyin.' });
     const given = Buffer.from(String(req.headers['x-jarvis-key'] || ''));

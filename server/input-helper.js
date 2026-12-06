@@ -27,12 +27,13 @@ while (($l = [Console]::In.ReadLine()) -ne $null) {
       'R' { [JIn]::mouse_event(8, 0, 0, 0, $z); [JIn]::mouse_event(16, 0, 0, 0, $z) }
       'W' { [JIn]::mouse_event(0x800, 0, 0, [int]$p[1], $z) }
       'K' { $vk = [byte][int]$p[1]; [JIn]::keybd_event($vk, 0, 0, $z); [JIn]::keybd_event($vk, 0, 2, $z) }
+      'Q' { $ks = $p[1..($p.Length - 1)] | ForEach-Object { [byte][int]$_ }; foreach ($k in $ks) { [JIn]::keybd_event($k, 0, 0, $z) }; [array]::Reverse($ks); foreach ($k in $ks) { [JIn]::keybd_event($k, 0, 2, $z) } }
     }
   } catch {}
 }
 `;
 
-const KEYS = { LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, PGUP: 33, PGDN: 34, SPACE: 32, ESC: 27, ENTER: 13, VOLUP: 175, VOLDOWN: 174, MUTE: 173, PLAYPAUSE: 179, NEXT: 176, PREV: 177 };
+const KEYS = { F11: 122, LWIN: 91, CTRL: 17, ALT: 18, SHIFT: 16, F4: 115, F: 70, PLUS: 187, MINUS: 189, ZERO: 48, TAB: 9, D: 68, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, PGUP: 33, PGDN: 34, SPACE: 32, ESC: 27, ENTER: 13, VOLUP: 175, VOLDOWN: 174, MUTE: 173, PLAYPAUSE: 179, NEXT: 176, PREV: 177 };
 
 let proc = null;
 function ensure() {
@@ -60,6 +61,12 @@ function send(cmd) {
     case 'rclick': line = 'R'; break;
     case 'scroll': line = `W ${Math.max(-1200, Math.min(1200, Math.round(Number(cmd.d) || 0)))}`; break;
     case 'key': if (!KEYS[cmd.k]) return false; line = `K ${KEYS[cmd.k]}`; break;
+    case 'combo': { // ör. ['LWIN','UP']: tuşlar sırayla basılır, ters sırayla bırakılır
+      const ks = (Array.isArray(cmd.keys) ? cmd.keys : []).map((k) => KEYS[k]);
+      if (!ks.length || ks.length > 4 || ks.some((k) => !k)) return false;
+      line = `Q ${ks.join(' ')}`;
+      break;
+    }
     default: return false;
   }
   p.stdin.write(line + '\n');
@@ -67,5 +74,7 @@ function send(cmd) {
 }
 
 function stop() { if (proc) { try { proc.kill(); } catch { /* yok say */ } proc = null; } }
+
+process.on('exit', stop);
 
 module.exports = { send, stop, KEYS };

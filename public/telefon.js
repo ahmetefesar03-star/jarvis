@@ -111,6 +111,32 @@
     d.appendChild(a);
   }
 
+  // Güvenli bağlantıda (uzaktan, https) telefonun kendi konuşma tanıması kullanılabilir.
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (SR && window.isSecureContext) {
+    const mic = $('mic');
+    mic.hidden = false;
+    let rec = null;
+    mic.onclick = () => {
+      if (rec) { rec.stop(); return; }
+      rec = new SR();
+      rec.lang = 'tr-TR';
+      rec.interimResults = true;
+      let final = '';
+      mic.classList.add('on');
+      rec.onresult = (e) => {
+        let interim = '';
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          if (e.results[i].isFinal) final += e.results[i][0].transcript; else interim += e.results[i][0].transcript;
+        }
+        $('text').value = (final + interim).trim();
+      };
+      rec.onend = () => { mic.classList.remove('on'); rec = null; const t = $('text').value.trim(); $('text').value = ''; if (t) send(t); };
+      rec.onerror = () => {};
+      try { speechSynthesis.cancel(); rec.start(); } catch (e) { mic.classList.remove('on'); rec = null; }
+    };
+  }
+
   $('form').onsubmit = (e) => { e.preventDefault(); const t = $('text').value.trim(); $('text').value = ''; send(t); };
   document.querySelectorAll('#quick button').forEach((b) => { b.onclick = () => send(b.dataset.q); });
   $('photo').onchange = async (e) => {

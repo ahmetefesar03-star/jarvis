@@ -239,6 +239,18 @@ function toolDefinitions() {
       },
     },
     {
+      name: 'window_control',
+      description: 'Ekrandaki pencereyi ve videoyu yönetir: tam ekran yap/çık, pencereyi büyüt/küçült, videoyu tam ekran yap (YouTube vb.), sayfayı yakınlaştır/uzaklaştır, pencereyi kapat, masaüstünü göster. Bir site ya da video açtıktan sonra "büyüt, tam ekran yap" denirse bunu kullan.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          islem: { type: 'string', enum: ['tam_ekran', 'pencereyi_buyut', 'pencereyi_kucult', 'video_tam_ekran', 'yakinlastir', 'uzaklastir', 'normal_boyut', 'pencereyi_kapat', 'masaustu', 'pencere_degistir'] },
+        },
+        required: ['islem'],
+        additionalProperties: false,
+      },
+    },
+    {
       name: 'run_command',
       description: (IS_WIN ? 'Windows PowerShell' : 'Kabuk') + ' komutu çalıştırır ve çıktısını döndürür: dosya listeleme/okuma/oluşturma/silme, sistem bilgisi, ses düzeyi, program başlatma vb. ' +
         'Her çalıştırmadan önce kullanıcıya ekranda onay sorulur; reddederse komut çalışmaz. Çalışma klasörü kullanıcının ana klasörüdür. ' +
@@ -356,6 +368,21 @@ async function runTool(name, input, ctx) {
       for (let i = 0; i < n; i++) ok = input.send({ a: 'key', k }) && ok;
       if (!ok) return { error: 'Bu işlem yalnızca Windows\'ta çalışır.' };
       return { result: `Yapıldı: ${inp.islem}${n > 1 ? ` (${n} adım)` : ''}.` };
+    }
+    case 'window_control': {
+      const input = require('./input-helper');
+      const map = {
+        tam_ekran: { a: 'key', k: 'F11' }, pencereyi_buyut: { a: 'combo', keys: ['LWIN', 'UP'] }, pencereyi_kucult: { a: 'combo', keys: ['LWIN', 'DOWN'] },
+        video_tam_ekran: { a: 'key', k: 'F' }, yakinlastir: { a: 'combo', keys: ['CTRL', 'PLUS'] }, uzaklastir: { a: 'combo', keys: ['CTRL', 'MINUS'] },
+        normal_boyut: { a: 'combo', keys: ['CTRL', 'ZERO'] }, pencereyi_kapat: { a: 'combo', keys: ['ALT', 'F4'] }, masaustu: { a: 'combo', keys: ['LWIN', 'D'] },
+        pencere_degistir: { a: 'combo', keys: ['ALT', 'TAB'] },
+      };
+      const cmd = map[inp.islem];
+      if (!cmd) return { error: 'Bilinmeyen işlem.' };
+      // Az önce açılan pencere öne gelsin diye kısa bekleme
+      await new Promise((r) => setTimeout(r, 400));
+      if (!input.send(cmd)) return { error: 'Bu işlem yalnızca Windows\'ta çalışır.' };
+      return { result: `Yapıldı: ${inp.islem}. (Öndeki pencereye uygulandı.)` };
     }
     case 'run_command': {
       const command = String(inp.command || '').trim();
