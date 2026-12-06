@@ -71,7 +71,7 @@ if (!app.requestSingleInstanceLock()) {
       backgroundColor: '#05070d',
       icon: path.join(__dirname, 'build', 'jarvis.ico'),
       autoHideMenuBar: true,
-      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false }, // el kontrolü arka planda da çalışsın
     });
     // Dış bağlantılar (ör. ElevenLabs anahtar sayfası) varsayılan tarayıcıda açılır.
     win.webContents.setWindowOpenHandler(({ url }) => {

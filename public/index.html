@@ -142,6 +142,7 @@
     <form id="ask-form" class="ask" autocomplete="off">
       <button id="mic-btn" type="button" class="mic-btn" title="Konuş (Boşluk)" aria-label="Konuş">◉</button>
       <button id="cam-btn" type="button" class="mic-btn shot-btn" title="Kamerayla Jarvis'e göster (ya da &quot;kameraya bak&quot; deyin)" aria-label="Kamera">🎥</button>
+      <button id="gest-btn" type="button" class="mic-btn shot-btn" title="El hareketleriyle kontrol (kamera)" aria-label="El kontrolü">✋</button>
       <button id="shot-btn" type="button" class="mic-btn shot-btn" title="Ekran görüntüsünü Jarvis'e göster (ya da Ctrl+V ile resim yapıştırın)" aria-label="Ekran görüntüsü">📷</button>
       <span id="attach-chip" class="attach-chip" hidden></span>
       <span class="prompt">›</span>
@@ -297,6 +298,8 @@
         <button id="local-pull" type="button" class="wide">2) Modeli indir</button>
         <button id="local-vision" type="button" class="wide">Görüntü modelini indir (kamera ve ekran için, 6 GB)</button>
         <div id="local-bar" class="local-bar" hidden><div id="local-bar-fill"></div></div>
+        <button id="local-test" type="button" class="wide">▶ Bedava beyni dene</button>
+        <p id="local-test-line" class="test-line"></p>
         <p class="help">Bedava modeller bu bilgisayarda çalışır: hesap, kredi, sınır yok. İnternet yalnızca hava, kur ve haber için kullanılır.</p>
       </section>
 
@@ -348,6 +351,39 @@
           <input id="sens" type="range" min="1" max="10" step="1" value="5">
         </label>
         <div id="debug" class="debug">tepe: – · eşik: – · taban: –</div>
+      </section>
+
+      <section>
+        <h3>El hareketleri <span class="sub2">(web kamerasıyla yönet)</span></h3>
+        <label class="check"><input id="set-gesture" type="checkbox"> El hareketleriyle kontrolü aç (alttaki ✋ düğmesi de açar)</label>
+        <label class="field">Ne yönetilsin?
+          <select id="set-gesture-mode">
+            <option value="jarvis">Jarvis ekranı (imleç Jarvis'in içinde)</option>
+            <option value="pc">Bütün bilgisayar (Windows faresi ve sayfa çevirme)</option>
+          </select>
+        </label>
+        <table class="gest-help">
+          <tr><td>☝️ İşaret parmağı</td><td>İmleci gezdir</td></tr>
+          <tr><td>🤏 Başparmak + işaret</td><td>Tıkla · basılı tut: sürükle</td></tr>
+          <tr><td>✌️ İki parmak yukarı/aşağı</td><td>Kaydır</td></tr>
+          <tr><td>✋ Elini hızla sağa/sola</td><td>Sonraki / önceki sayfa</td></tr>
+          <tr><td>✋ Açık el 1 sn</td><td>Jarvis dinlesin</td></tr>
+          <tr><td>✊ Yumruk</td><td>Jarvis sussun</td></tr>
+        </table>
+        <p id="gest-msg" class="test-line"></p>
+      </section>
+
+      <section>
+        <h3>Telefon <span class="sub2">(aynı Wi-Fi'den bağlan)</span></h3>
+        <label class="check"><input id="set-phone" type="checkbox"> Telefondan bağlanmaya izin ver</label>
+        <div id="phone-box" hidden>
+          <img id="phone-qr" class="phone-qr" alt="Telefon bağlantı karekodu">
+          <p class="help">Telefonun kamerasıyla karekodu okutun ya da aşağıdaki adresi telefonun tarayıcısına yazın. Ana ekrana ekleyip uygulama gibi kullanabilirsiniz.</p>
+          <p id="phone-url" class="phone-url"></p>
+          <button id="phone-newkey" type="button" class="wide">Yeni bağlantı anahtarı (eski telefonların erişimini keser)</button>
+        </div>
+        <p id="phone-msg" class="test-line"></p>
+        <p class="help">İlk açılışta Windows Güvenlik Duvarı sorarsa <b>Özel ağlar</b> için izin verin. Bağlantı anahtarı olmayan kimse Jarvis'e ulaşamaz.</p>
       </section>
 
       <section>

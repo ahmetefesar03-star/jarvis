@@ -3,6 +3,7 @@ import { AudioEngine } from './audio.js';
 import { Recognizer, CloudRecognizer, Speaker, recognitionErrorMessage } from './speech.js';
 import { askClaude, sendConfirm, resetChat, ChatError } from './chat.js';
 import { SceneView } from './scene.js';
+import { GestureControl } from './gesture.js';
 
 const LABELS = {
   uyku: 'Uykuda',
@@ -296,6 +297,17 @@ async function listenTurn(opts = {}) {
 
 async function handleUserText(text, my) {
   if (my !== session) return;
+  const gm = text.match(/el (kontrol|hareket)\S*\s*(aç|kapat|kapa)/i);
+  if (gm && text.length < 50) {
+    const on = gm[2].toLowerCase().startsWith('aç');
+    setGesture(on);
+    setYou(text);
+    setBot(on ? 'El kontrolünü açtım efendim.' : 'El kontrolünü kapattım efendim.');
+    speaker.announce(on ? 'El kontrolünü açtım efendim.' : 'El kontrolünü kapattım efendim.');
+    if (stayAwake()) setTimeout(() => { if (my === session) listenTurn(); }, 1500);
+    else setState('uyku');
+    return;
+  }
   if (CAMERA_OFF_RE.test(text) && text.length < 40) { // "kamerayı kapat": Claude'a sormadan kapat
     stopLive();
     setYou(text);
@@ -716,6 +728,15 @@ async function pullModel(model, btn) {
     bar.hidden = true;
   }
 }
+$('local-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  const el = $('local-test-line');
+  el.textContent = '⏳ Deneniyor… (ilk açılışta 10-30 sn sürebilir)';
+  el.className = 'test-line';
+  const j = await (await fetch('/api/local/test', { method: 'POST' })).json();
+  el.textContent = j.ok ? `✓ ${j.sn} sn'de cevap verdi: "${j.text}"` : `✗ ${j.message || j.text}`;
+  el.className = 'test-line ' + (j.ok ? 'ok' : 'err');
+  if (j.ok) speaker.announce(j.text);
+}));
 $('local-pull').addEventListener('click', (e) => pullModel($('set-local-model').value, e.currentTarget));
 $('local-vision').addEventListener('click', (e) => pullModel('qwen2.5vl:7b', e.currentTarget));
 $('set-local-model').addEventListener('change', async () => {
@@ -723,8 +744,34 @@ $('set-local-model').addEventListener('change', async () => {
   refreshLocal();
 });
 
+// ---------- Telefon bağlantısı ----------
+async function refreshPhone() {
+  try {
+    const j = await (await fetch('/api/phone/info')).json();
+    $('set-phone').checked = j.on;
+    $('phone-box').hidden = !j.on;
+    if (j.qr) $('phone-qr').src = j.qr;
+    $('phone-url').textContent = j.urls.length ? j.urls[0].replace(/#k=.*/, '  (karekodda anahtar da var)') : '';
+    $('phone-msg').textContent = j.error ? '✗ ' + j.error : j.on && !j.urls.length ? 'Bilgisayar bir Wi-Fi ağına bağlı görünmüyor.' : j.on ? '✓ Telefondan bağlanmaya hazır.' : '';
+    $('phone-msg').className = 'test-line ' + (j.error ? 'err' : 'ok');
+  } catch { /* yok say */ }
+}
+$('set-phone').addEventListener('change', async (e) => {
+  try { await postJson('/api/phone/enable', { on: e.target.checked }); } catch (err) { $('phone-msg').textContent = '✗ ' + err.message; }
+  refreshPhone();
+});
+$('phone-newkey').addEventListener('click', async () => { await postJson('/api/phone/newkey', {}).catch(() => {}); refreshPhone(); });
+let lastPhoneAt = 0;
+function notePhone(h) {
+  if (h && h.lastPhone && h.lastPhone.at > lastPhoneAt) {
+    if (lastPhoneAt) showNotice('📱 Telefondan: ' + h.lastPhone.text);
+    lastPhoneAt = h.lastPhone.at;
+  }
+}
+
 async function openSettings() {
   settingsMessage('');
+  refreshPhone();
   fillDevices();
   refreshXiStatus();
   $('test-claude').textContent = '';
@@ -1583,7 +1630,7 @@ async function hudLoop() {
 clearTimeout(hudTimer);
 hudTimer = setTimeout(hudLoop, 60_000);
 setInterval(async () => {
-  try { updateIndicators(await (await fetch('/api/health')).json()); } catch { /* yok say */ }
+  try { const h = await (await fetch('/api/health')).json(); updateIndicators(h); notePhone(h); } catch { /* yok say */ }
 }, 15_000);
 
 
@@ -1722,6 +1769,87 @@ const AWAKE_KEY = 'jarvis.awake';
 function stayAwake() { return pref(AWAKE_KEY, '1') === '1'; }
 $('set-awake').checked = stayAwake();
 $('set-awake').addEventListener('change', (e) => setPref(AWAKE_KEY, e.target.checked ? '1' : '0'));
+
+// ---------- El hareketleriyle kontrol ----------
+const GEST_KEY = 'jarvis.gesture';
+const GEST_MODE_KEY = 'jarvis.gestureMode';
+const postInput = (cmd) => fetch('/api/input', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cmd) }).catch(() => {});
+let lastMove = { x: -1, y: -1 };
+function scrollableAt(el) {
+  for (let n = el; n && n !== document.body; n = n.parentElement) {
+    const cs = getComputedStyle(n);
+    if (/(auto|scroll)/.test(cs.overflowY) && n.scrollHeight > n.clientHeight) return n;
+  }
+  return null;
+}
+const gesture = new GestureControl({
+  openCamera: async () => {
+    const id = pref(CAM_KEY);
+    const video = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } };
+    try { return await navigator.mediaDevices.getUserMedia({ video: id ? { ...video, deviceId: { exact: id } } : video }); }
+    catch (err) { if (!id) throw err; return navigator.mediaDevices.getUserMedia({ video }); }
+  },
+  onStatus: (t) => { if (t) showNotice(t); },
+  onAction: (name, d = {}) => {
+    const pc = gesture.mode === 'pc';
+    const elAt = () => document.elementFromPoint(d.x * window.innerWidth, d.y * window.innerHeight);
+    switch (name) {
+      case 'move':
+        if (pc && Math.hypot(d.x - lastMove.x, d.y - lastMove.y) > 0.0015) { lastMove = { x: d.x, y: d.y }; postInput({ a: 'move', x: d.x, y: d.y }); }
+        break;
+      case 'click':
+        if (pc) postInput({ a: 'click' });
+        else { const el = elAt(); if (el) { if (el.focus) el.focus(); el.click(); } }
+        break;
+      case 'down': case 'up':
+        if (pc) postInput({ a: name });
+        break;
+      case 'scroll':
+        if (pc) postInput({ a: 'scroll', d: d.d });
+        else { const sc = scrollableAt(document.elementFromPoint(gesture.cursor.x * window.innerWidth, gesture.cursor.y * window.innerHeight)); if (sc) sc.scrollBy({ top: -d.d / 3 }); }
+        break;
+      case 'swipe':
+        if (!pc && calMonth !== null && !$('clock-modal').hidden) { $(d.dir === 'right' ? 'cal-next' : 'cal-prev').click(); break; }
+        postInput({ a: 'key', k: d.dir === 'right' ? 'RIGHT' : 'LEFT' });
+        break;
+      case 'listen':
+        if (state === 'konusuyor') listenTurn({ barge: true, base: idleBase });
+        else if (state !== 'dinliyor') { orb.pulse(); listenTurn(); }
+        break;
+      case 'stop':
+        if (state !== 'uyku') { goSleep(); showNotice('✊ Durduruldu.'); }
+        break;
+      default: break;
+    }
+  },
+});
+gesture.mode = pref(GEST_MODE_KEY, 'jarvis') === 'pc' ? 'pc' : 'jarvis';
+async function setGesture(on) {
+  setPref(GEST_KEY, on ? '1' : '0');
+  $('set-gesture').checked = on;
+  $('gest-btn').classList.toggle('active', on);
+  if (!on) { gesture.stop(); return; }
+  try {
+    await gesture.start();
+    $('gest-msg').textContent = '✓ El takibi açık. Elinizi kameraya gösterin.';
+    $('gest-msg').className = 'test-line ok';
+    showNotice(gesture.mode === 'pc' ? '✋ El kontrolü açık: bilgisayarı elinizle yönetebilirsiniz.' : '✋ El kontrolü açık: ☝️ imleç · 🤏 tıkla · ✋ sağa/sola sayfa çevir.');
+  } catch (err) {
+    gesture.stop();
+    setPref(GEST_KEY, '0');
+    $('set-gesture').checked = false;
+    $('gest-btn').classList.remove('active');
+    const msg = err && err.name ? cameraError(err) : 'El takibi başlatılamadı: ' + errorMessage(err);
+    $('gest-msg').textContent = '✗ ' + msg;
+    $('gest-msg').className = 'test-line err';
+    showNotice(msg);
+  }
+}
+$('set-gesture').addEventListener('change', (e) => setGesture(e.target.checked));
+$('gest-btn').addEventListener('click', () => setGesture(!gesture.running));
+$('set-gesture-mode').value = gesture.mode;
+$('set-gesture-mode').addEventListener('change', (e) => { gesture.mode = e.target.value; setPref(GEST_MODE_KEY, gesture.mode); });
+if (pref(GEST_KEY) === '1') setTimeout(() => setGesture(true), 1500);
 
 let previewStream = null;
 function stopPreview() {

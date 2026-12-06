@@ -15,6 +15,9 @@ const contacts = require('./contacts');
 const { createSceneFilter, CITIES } = require('./scenes');
 const data = require('./data-tools');
 const local = require('./local-brain');
+const phone = require('./phone');
+const QRCode = require('qrcode');
+const input = require('./input-helper');
 
 const Anthropic = AnthropicModule.default || AnthropicModule;
 
@@ -61,7 +64,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       'Referrer-Policy': 'no-referrer',
       'X-Frame-Options': 'DENY',
       'Content-Security-Policy':
-        "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; " +
         "img-src 'self' data: https://upload.wikimedia.org https://server.arcgisonline.com https://*.tile.openstreetmap.org; media-src 'self' blob:; frame-ancestors 'none'",
     });
     next();
@@ -78,6 +81,39 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
   });
   app.use(express.json({ limit: '12mb' })); // ekran görüntüleri için
   app.use(express.static(path.join(__dirname, '..', 'public')));
+
+  // El takibi (MediaPipe): kütüphane uygulamanın içinde, el modeli ilk kullanımda indirilip saklanır.
+  let mpDir = path.join(__dirname, '..', 'node_modules', '@mediapipe', 'tasks-vision');
+  try { mpDir = path.dirname(require.resolve('@mediapipe/tasks-vision')); } catch { /* varsayılan yol */ }
+  app.use('/vendor/mediapipe', express.static(mpDir, { index: false, setHeaders: (res, f) => {
+    if (f.endsWith('.mjs') || f.endsWith('.js')) res.set('Content-Type', 'text/javascript; charset=utf-8');
+    if (f.endsWith('.wasm')) res.set('Content-Type', 'application/wasm');
+  } }));
+  const HAND_MODEL_URL = process.env.JARVIS_TEST_HANDMODEL_URL || 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+  let handModelDl = null;
+  app.get('/vendor/hand_landmarker.task', async (req, res) => {
+    const dir = cacheDir ? path.join(path.dirname(cacheDir), 'modeller') : path.join(os.tmpdir(), 'jarvis-modeller');
+    const file = path.join(dir, 'hand_landmarker.task');
+    try {
+      if (!fs.existsSync(file)) {
+        if (!handModelDl) {
+          handModelDl = (async () => {
+            const r = await fetch(HAND_MODEL_URL, { signal: AbortSignal.timeout(60_000) });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const buf = Buffer.from(await r.arrayBuffer());
+            if (buf.length < 1_000_000) throw new Error('model eksik indi');
+            fs.mkdirSync(dir, { recursive: true });
+            fs.writeFileSync(file + '.tmp', buf);
+            fs.renameSync(file + '.tmp', file);
+          })().finally(() => { handModelDl = null; });
+        }
+        await handModelDl;
+      }
+      res.sendFile(file);
+    } catch (err) {
+      res.status(502).json({ message: 'El modeli indirilemedi (' + err.message + '). İnternet bağlantısını kontrol edin.' });
+    }
+  });
 
   // ---------- Ayarlar ----------
   const cfg = (k) => store.get(k);
@@ -127,6 +163,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       web: cfg('web'),
       tts: ttsReady(),
       stt: Boolean(cfg('xiKey')),
+      lastPhone,
       confirmAlways: cfg('confirmAlways'),
     });
   });
@@ -893,8 +930,11 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     const msgUser = { role: 'user', content: text };
     let model = cfg('localModel');
     let tools = local.toOllamaTools(toolDefinitions());
+    const st0 = await local.ensureRunning();
+    if (!st0.running) throw new local.LocalError('Bedava beyin (Ollama) bu bilgisayarda kurulu değil ya da açılamadı. AYARLAR → Beyin → "Ollama\'yı indir ve kur".');
+    if (!local.has(st0.models, model)) throw new local.LocalError(`Bedava model (${model}) henüz indirilmemiş. AYARLAR → Beyin → "Modeli indir" düğmesine basın.`);
     if (images.length) {
-      const st = await local.status();
+      const st = st0;
       if (st.running && local.has(st.models, local.VISION_MODEL)) {
         msgUser.images = images.map((im) => im.data);
         model = local.VISION_MODEL;
@@ -916,9 +956,18 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     try {
       for (let step = 0; step < MAX_STEPS; step++) {
         if (signal.aborted) throw new AbortedError();
-        const scenes = createSceneFilter({ emitText: (v) => emit({ t: 'text', v }), emitVisual: (v) => emit({ t: 'visual', v }), evidence });
-        const msg = await local.chatOnce({ model, messages: [{ role: 'system', content: sys }, ...lconv.messages], tools, signal, onText: (d) => scenes.push(d) });
+        let emittedText = false;
+        const scenes = createSceneFilter({ emitText: (v) => { if (v.trim()) emittedText = true; emit({ t: 'text', v }); }, emitVisual: (v) => emit({ t: 'visual', v }), evidence });
+        const msg = await local.chatOnce({ model, messages: [{ role: 'system', content: sys }, ...lconv.messages], tools, signal,
+          onText: (d) => scenes.push(d),
+          onSlow: () => emit({ t: 'status', v: '🧠 Bedava beyin hazırlanıyor (ilk açılışta 10-30 sn sürebilir)…' }) });
         scenes.flush();
+        // Model yalnızca görsel işaret yazıp metin üretmediyse (ya da işareti kapatmadıysa) düz metni oku.
+        if (!msg.tool_calls) {
+          const plain = msg.content.replace(/\[\[[\s\S]*?\]\]/g, ' ').replace(/\[\[[\s\S]*$/, ' ').replace(/\s+/g, ' ').trim();
+          if (!plain) emit({ t: 'text', v: 'Efendim, bu sefer bir cevap oluşturamadım. Bir daha söyler misiniz?' });
+          else if (!emittedText) emit({ t: 'text', v: plain });
+        }
         lconv.messages.push(msg);
         if (!msg.tool_calls) return;
         for (const tc of msg.tool_calls) {
@@ -1035,7 +1084,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     emit({ t: 'text', v: ' Bu iş çok fazla adım gerektirdi, burada durdum efendim.' });
   }
 
-  app.post('/api/chat', async (req, res) => {
+  const chatHandler = async (req, res) => {
     let text = req.body && typeof req.body.text === 'string' ? req.body.text.trim() : '';
     if (!text || text.length > MAX_CHARS) return res.status(400).json({ error: 'bad_request', message: 'Geçersiz istek.' });
     const images = (Array.isArray(req.body.images) ? req.body.images : []).slice(0, 3).filter((im) => im
@@ -1117,11 +1166,62 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       if (activeTurn === turn) activeTurn = null;
       markDone();
     }
+  };
+  app.post('/api/chat', chatHandler);
+
+  // ---------- El hareketiyle bilgisayarı yönetme (fare/klavye) ----------
+  app.post('/api/input', (req, res) => {
+    const ok = input.send(req.body || {});
+    res.json({ ok, windows: process.platform === 'win32' });
+  });
+
+  // ---------- Telefondan bağlanma ----------
+  let phoneServer = null;
+  let phoneErr = '';
+  let lastPhone = null;
+  const phoneKey = () => {
+    let k = cfg('phoneKey');
+    if (!k) { k = crypto.randomBytes(18).toString('base64url'); store.set({ phoneKey: k }); }
+    return k;
+  };
+  async function setPhone(on) {
+    if (on && !phoneServer) {
+      try {
+        phoneServer = await phone.startPhoneServer({
+          publicDir: path.join(__dirname, '..', 'public'), getKey: phoneKey, chatHandler, confirmHandler,
+          onActivity: (text) => { lastPhone = { text: text.slice(0, 200), at: Date.now() }; },
+        });
+        phoneErr = '';
+      } catch (err) {
+        phoneErr = err.code === 'EADDRINUSE' ? `${phone.PHONE_PORT} numaralı kapı başka bir programda kullanılıyor.` : String(err.message || err);
+      }
+    } else if (!on && phoneServer) {
+      phoneServer.close();
+      phoneServer = null;
+    }
+  }
+  if (cfg('phone')) setPhone(true);
+
+  app.get('/api/phone/info', async (req, res) => {
+    const on = Boolean(phoneServer);
+    const urls = phone.lanAddresses().map((ip) => `http://${ip}:${phone.PHONE_PORT}/#k=${phoneKey()}`);
+    const qr = on && urls[0] ? await QRCode.toDataURL(urls[0], { margin: 1, width: 260, color: { dark: '#0b1418', light: '#e8fbff' } }).catch(() => null) : null;
+    res.json({ on, error: phoneErr, urls: on ? urls : [], qr, last: lastPhone });
+  });
+  app.post('/api/phone/enable', async (req, res) => {
+    const on = Boolean(req.body && req.body.on);
+    store.set({ phone: on });
+    await setPhone(on);
+    res.json({ ok: !phoneErr, on: Boolean(phoneServer), message: phoneErr });
+  });
+  app.post('/api/phone/newkey', (req, res) => {
+    store.set({ phoneKey: crypto.randomBytes(18).toString('base64url') });
+    res.json({ ok: true });
   });
 
   // ---------- Bedava beyin (Ollama) ----------
   app.get('/api/local/status', async (req, res) => {
-    const st = await local.status();
+    const st = await local.ensureRunning();
     res.json({ ...st, model: cfg('localModel'), modelReady: st.running && local.has(st.models, cfg('localModel')),
       vision: local.VISION_MODEL, visionReady: st.running && local.has(st.models, local.VISION_MODEL) });
   });
@@ -1149,18 +1249,32 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       res.end();
     }
   });
+  app.post('/api/local/test', async (req, res) => {
+    const t0 = Date.now();
+    try {
+      const st = await local.ensureRunning();
+      if (!st.running) return res.json({ ok: false, message: 'Ollama çalışmıyor. Önce kurun ya da Başlat menüsünden Ollama\'yı açın.' });
+      if (!local.has(st.models, cfg('localModel'))) return res.json({ ok: false, message: `${cfg('localModel')} indirilmemiş. "Modeli indir"e basın.` });
+      let text = '';
+      await local.chatOnce({ model: cfg('localModel'), messages: [{ role: 'user', content: 'Bana Türkçe tek cümleyle merhaba de.' }], signal: AbortSignal.timeout(180_000), onText: (d) => { text += d; } });
+      res.json({ ok: Boolean(text.trim()), sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.trim().slice(0, 200) || '(boş cevap)' });
+    } catch (err) {
+      res.json({ ok: false, message: err.message });
+    }
+  });
   app.post('/api/local/install', (req, res) => {
     require('./tools').openUrl('https://ollama.com/download/windows');
     res.json({ ok: true });
   });
 
-  app.post('/api/confirm', (req, res) => {
+  const confirmHandler = (req, res) => {
     const id = req.body && typeof req.body.id === 'string' ? req.body.id : '';
     const finish = pendingConfirms.get(id);
     if (!finish) return res.status(404).json({ error: 'not_found' });
     finish(req.body.ok === true);
     res.json({ ok: true });
-  });
+  };
+  app.post('/api/confirm', confirmHandler);
 
   app.post('/api/reset', async (req, res) => {
     while (activeTurn) {

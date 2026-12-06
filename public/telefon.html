@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#05090b">
+<title>JARVIS · Telefon</title>
+<link rel="stylesheet" href="telefon.css">
+</head>
+<body>
+  <header>
+    <div class="brand">JARVIS</div>
+    <div id="conn" class="conn">bağlanıyor…</div>
+    <button id="speak-toggle" type="button" class="chip" title="Cevapları sesli oku">🔊</button>
+  </header>
+  <main id="log" aria-live="polite">
+    <div class="msg bot">Merhaba efendim. Bilgisayardaki Jarvis'e buradan yazabilir, klavyedeki 🎤 ile konuşabilir ya da fotoğraf gönderebilirsiniz.</div>
+  </main>
+  <div id="quick" class="quick">
+    <button type="button" data-q="Hava nasıl?">☁ Hava</button>
+    <button type="button" data-q="Dolar ve altın ne kadar?">₺ Kur</button>
+    <button type="button" data-q="Bugünün önemli haberleri neler?">📰 Haberler</button>
+    <button type="button" data-q="Bilgisayarda neler açık?">💻 Bilgisayar</button>
+  </div>
+  <form id="form" autocomplete="off">
+    <label class="photo" title="Fotoğraf gönder">📷<input id="photo" type="file" accept="image/*" capture="environment" hidden></label>
+    <input id="text" type="text" placeholder="Jarvis'e yaz ya da klavyeden 🎤" enterkeyhint="send">
+    <button id="send" type="submit">➤</button>
+  </form>
+  <div id="nokey" class="nokey" hidden>
+    <p>Bağlantı anahtarı yok.</p>
+    <p>Bilgisayarda <b>AYARLAR → Telefon</b> bölümündeki karekodu telefon kamerasıyla okutun.</p>
+  </div>
+  <script src="telefon.js"></script>
+</body>
+</html>

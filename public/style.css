@@ -481,3 +481,26 @@ body[data-state="dinliyor"] .mic-btn { color: var(--accent); text-shadow: 0 0 10
 /* 2.9: bedava beyin indirme çubuğu */
 .local-bar { height: 6px; margin-top: 8px; border-radius: 3px; background: rgba(95, 208, 228, 0.12); overflow: hidden; }
 #local-bar-fill { height: 100%; width: 0; background: #5fd0e4; transition: width 0.3s; }
+/* 2.10: telefon */
+.phone-qr { display: block; width: 200px; height: 200px; margin: 8px auto; border-radius: 8px; background: #e8fbff; }
+.phone-url { text-align: center; font-family: ui-monospace, monospace; font-size: 0.85rem; color: #5fd0e4; word-break: break-all; }
+/* 2.10: el hareketleri */
+.gesture-layer { position: fixed; inset: 0; pointer-events: none; z-index: 90; }
+.gesture-mini { position: absolute; right: 16px; bottom: 84px; width: 176px; height: 132px; opacity: 0.92; border: 1px solid rgba(95, 208, 228, 0.45); border-radius: 8px; box-shadow: 0 0 18px rgba(95, 208, 228, 0.18); background: #000; }
+.gesture-cursor { position: absolute; left: -14px; top: -14px; width: 28px; height: 28px; border: 2px solid #5fd0e4; border-radius: 50%; box-shadow: 0 0 12px #5fd0e4, inset 0 0 8px rgba(95, 208, 228, 0.5); transition: width 0.1s, height 0.1s, left 0.1s, top 0.1s; }
+.gesture-cursor::after { content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; background: #e8fbff; border-radius: 50%; }
+.gesture-cursor.pinch { width: 18px; height: 18px; left: -9px; top: -9px; border-color: #e0a46a; box-shadow: 0 0 14px #e0a46a; }
+.gesture-hint { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); font-size: 1.4rem; letter-spacing: 0.2em; color: #5fd0e4; text-shadow: 0 0 14px #5fd0e4; opacity: 0; }
+.gesture-hint.show { animation: gest-hint 1.2s ease-out; }
+@keyframes gest-hint { 0% { opacity: 0; transform: translate(-50%, 10px); } 15% { opacity: 1; transform: translate(-50%, 0); } 75% { opacity: 1; } 100% { opacity: 0; } }
+#gest-btn.active { border-color: #5fd0e4; box-shadow: 0 0 12px rgba(95, 208, 228, 0.5); }
+.gest-help { width: 100%; border-collapse: collapse; font-size: 0.82rem; margin: 6px 0; }
+.gest-help td { padding: 4px 6px; border-bottom: 1px solid rgba(95, 208, 228, 0.08); }
+.gest-help td:first-child { white-space: nowrap; color: #9fe6f2; }
+
+/* 2.10: holografik (3D) görünüm */
+.col-left { transform: perspective(1400px) rotateY(7deg); transform-origin: left center; }
+.col-right { transform: perspective(1400px) rotateY(-7deg); transform-origin: right center; }
+body::after { content: ''; position: fixed; inset: 0; pointer-events: none; z-index: 1;
+  background: repeating-linear-gradient(0deg, rgba(95, 208, 228, 0.025) 0 1px, transparent 1px 3px); }
+@media (max-width: 1100px) { .col-left, .col-right { transform: none; } }

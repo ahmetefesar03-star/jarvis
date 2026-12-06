@@ -13,6 +13,40 @@ const LOCAL_MODELS = [
   { id: 'llama3.1:8b', ad: 'Llama 3.1 8B (4,9 GB)' },
 ];
 const VISION_MODEL = 'qwen2.5vl:7b'; // kamera ve ekran görüntüleri için
+const path = require('path');
+const fs = require('fs');
+
+// Ollama kurulu ama kapalıysa (Windows) arka planda açar.
+let starting = null;
+function ollamaExe() {
+  const la = process.env.LOCALAPPDATA;
+  if (process.platform !== 'win32' || !la) return null;
+  for (const f of [path.join(la, 'Programs', 'Ollama', 'ollama app.exe'), path.join(la, 'Programs', 'Ollama', 'ollama.exe')]) {
+    if (fs.existsSync(f)) return f;
+  }
+  return null;
+}
+async function ensureRunning() {
+  const st = await status();
+  if (st.running) return st;
+  const exe = ollamaExe();
+  if (!exe) return st;
+  if (!starting) {
+    starting = (async () => {
+      try {
+        const args = /ollama\.exe$/i.test(exe) ? ['serve'] : [];
+        require('child_process').spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      } catch { /* yok say */ }
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 750));
+        const s2 = await status();
+        if (s2.running) return s2;
+      }
+      return { running: false };
+    })().finally(() => { setTimeout(() => { starting = null; }, 5000); });
+  }
+  return starting;
+}
 
 async function ollamaFetch(p, body, signal, timeoutMs = 4000) {
   const ac = new AbortController();
@@ -107,8 +141,30 @@ function thinkFilter(out) {
 class LocalError extends Error {}
 
 // Tek bir model çağrısı (akışlı). Metin parçalarını onText'e verir, son mesajı döndürür.
-async function chatOnce({ model, messages, tools, signal, onText }) {
-  const body = { model, messages, stream: true, options: { num_ctx: 8192, temperature: 0.6 }, keep_alive: '30m' };
+async function chatOnce({ model, messages, tools, signal, onText, onSlow }) {
+  const body = { model, messages, stream: true, options: { num_ctx: 12288, temperature: 0.6 }, keep_alive: '60m' };
+  // İlk açılışta model belleğe yüklenirken bekleme olur: kullanıcıya söyle; 3 dakikada hiç cevap yoksa vazgeç.
+  const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  let gotFirst = false;
+  const slowT = setTimeout(() => { if (!gotFirst && onSlow) onSlow(); }, 2500);
+  const deadT = setTimeout(() => { if (!gotFirst) ac.abort(new LocalError('timeout')); }, 180_000);
+  try {
+    return await chatStream(body, model, tools, ac.signal, (d) => { gotFirst = true; onText(d); }, () => { gotFirst = true; });
+  } catch (err) {
+    if (!gotFirst && ac.signal.aborted && !(signal && signal.aborted)) {
+      throw new LocalError('Bedava beyin 3 dakikada cevap vermedi. Bilgisayar zorlanıyor olabilir: AYARLAR → Beyin bölümünden daha küçük bir model (Qwen3 4B) seçin.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(slowT);
+    clearTimeout(deadT);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function chatStream(body, model, tools, signal, onText, onAny) {
   if (tools && tools.length) body.tools = tools;
   if (/^qwen3/.test(model)) body.think = false; // düşünmeden, hızlı cevap
   let r;
@@ -135,10 +191,11 @@ async function chatOnce({ model, messages, tools, signal, onText }) {
     if (obj.error) throw new LocalError('Ollama: ' + obj.error);
     const m = obj.message || {};
     if (m.content) { content += m.content; filter.push(m.content); }
+    if (m.thinking || m.tool_calls) onAny();
     if (Array.isArray(m.tool_calls)) toolCalls.push(...m.tool_calls);
   }
   filter.flush();
   return { role: 'assistant', content: content.replace(/<think>[\s\S]*?<\/think>/g, '').trim(), tool_calls: toolCalls.length ? toolCalls : undefined };
 }
 
-module.exports = { OLLAMA, LOCAL_MODELS, VISION_MODEL, status, has, pull, ndjson, toOllamaTools, chatOnce, LocalError };
+module.exports = { OLLAMA, LOCAL_MODELS, VISION_MODEL, status, ensureRunning, has, pull, ndjson, toOllamaTools, chatOnce, LocalError };
