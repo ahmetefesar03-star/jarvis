@@ -15,6 +15,7 @@ const contacts = require('./contacts');
 const { createSceneFilter, CITIES } = require('./scenes');
 const data = require('./data-tools');
 const local = require('./local-brain');
+const cloud = require('./cloud-brain');
 const phone = require('./phone');
 const QRCode = require('qrcode');
 const input = require('./input-helper');
@@ -33,7 +34,8 @@ const MAX_STEPS = 12;
 const CONFIRM_TIMEOUT_MS = 60_000;
 const IDLE_RESET_MS = 30 * 60_000;
 const MAX_HISTORY_ITEMS = 400;
-const BRAINS = new Set(['yerel', 'karma', 'claude']);
+const BRAINS = new Set(['bulut', 'yerel', 'karma', 'claude']);
+const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]+/g; // yerel modelin araya kattığı Çince/Japonca
 const LOCAL_IDS = new Set(local.LOCAL_MODELS.map((m) => m.id));
 // Sistemdeki ANTHROPIC_* değişkenlerinden etkilenmemek için adresler açıkça verilir (JARVIS_TEST_* yalnızca test içindir).
 const ANTHROPIC_BASE = process.env.JARVIS_TEST_ANTHROPIC_URL || 'https://api.anthropic.com';
@@ -161,6 +163,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       model: cfg('model'),
       brain: cfg('brain'),
       localModel: cfg('localModel'),
+      cloudKey: Boolean(cfg('cloudKey')),
       web: cfg('web'),
       tts: ttsReady(),
       stt: Boolean(cfg('xiKey')),
@@ -182,6 +185,9 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       brain: cfg('brain'),
       localModel: cfg('localModel'),
       localModels: local.LOCAL_MODELS,
+      cloudKeySet: Boolean(cfg('cloudKey')),
+      cloudKeyHint: hint('cloudKey'),
+      cloudModel: cfg('cloudModel'),
       web: cfg('web'),
       confirmAlways: cfg('confirmAlways'),
       homeCity: cfg('homeCity'),
@@ -204,6 +210,14 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     if (typeof b.model === 'string' && MODELS.has(b.model)) out.model = b.model;
     if (typeof b.xiModel === 'string' && XI_MODELS.has(b.xiModel)) out.xiModel = b.xiModel;
     if (typeof b.brain === 'string' && BRAINS.has(b.brain)) out.brain = b.brain;
+    if (typeof b.cloudKey === 'string' && b.cloudKey.trim()) {
+      const v = b.cloudKey.trim();
+      if (v.length < 20 || v.length > 200 || /\s/.test(v)) return res.status(400).json({ message: 'Gemini anahtarı geçersiz görünüyor.', field: 'cloudKey' });
+      out.cloudKey = v;
+      out.cloudModel = ''; // yeni anahtarla en iyi model yeniden seçilsin
+      cloudDownUntil = 0;
+    }
+    if (typeof b.cloudModel === 'string' && /^[\w.\-]{0,80}$/.test(b.cloudModel)) out.cloudModel = b.cloudModel;
     if (typeof b.localModel === 'string' && LOCAL_IDS.has(b.localModel)) { out.localModel = b.localModel; local.warm(b.localModel); }
     if (typeof b.xiVoiceId === 'string') out.xiVoiceId = b.xiVoiceId.trim().slice(0, 100);
     if (typeof b.xiVoiceName === 'string') out.xiVoiceName = b.xiVoiceName.trim().slice(0, 100);
@@ -936,6 +950,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
   const resetConversation = () => {
     conv.messages = []; conv.lastActive = 0; conv.screenSeen = false; conv.system = null; conv.tools = null;
     lconv.messages = [];
+    cconv.messages = [];
   };
 
   // Claude'a ulaşılamadığında (kredi bitti, anahtar yok, sınır doldu, bağlantı yok) bedava beyne geçilir.
@@ -943,6 +958,82 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     || err instanceof Anthropic.RateLimitError || err instanceof Anthropic.InternalServerError || err instanceof Anthropic.APIConnectionError
     || err instanceof Anthropic.NotFoundError || (err instanceof Anthropic.BadRequestError && /credit balance|billing|purchase credits/i.test(apiMessage(err)));
   let claudeDownUntil = 0; // kredi bitmişse bir süre Claude hiç denenmez (bekleme olmasın)
+
+  // ---------- Bedava bulut beyni (Gemini) ----------
+  const cconv = { messages: [] };
+  let cloudDownUntil = 0;
+  async function cloudModel(refresh) {
+    if (cfg('cloudModel') && !refresh) return cfg('cloudModel');
+    const list = await cloud.listModels(cfg('cloudKey'));
+    const m = cloud.pickBest(list);
+    store.set({ cloudModel: m });
+    return m;
+  }
+  async function cloudAgentLoop(emit, signal, text, images) {
+    const evidence = { text: '', wiki: new Map() };
+    const sys = systemPrompt() + `
+
+# Bu oturumda
+- İnternette arama aracın yok; güncel bilgi için hava, kur, haber ve Vikipedi araçlarını kullan.
+- Gündelik sohbette ("naber", "nasılsın") sıcak, samimi ve insan gibi konuş, karşı soru sor. Her konuda konuşabilirsin.
+- Mesajla bir görüntü gelirse ve soru görüntüyle ilgili değilse görüntüyü anma; isteneni yap (ör. "sesi aç" → media_control).
+- Yalnızca Türkçe yaz.`;
+    const tools = cloud.toTools(toolDefinitions());
+    const user = images.length
+      ? { role: 'user', content: [{ type: 'text', text }, ...images.map((im) => ({ type: 'image_url', image_url: { url: `data:${im.type};base64,${im.data}` } }))] }
+      : { role: 'user', content: text };
+    if (cconv.messages.length > 40) cconv.messages.splice(0, cconv.messages.length - 30);
+    while (cconv.messages.length && cconv.messages[0].role !== 'user') cconv.messages.shift(); // yarım araç zinciriyle başlamasın
+    for (const m of cconv.messages) { // eski görüntüler yalnızca yer kaplar
+      if (Array.isArray(m.content)) m.content = m.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+    }
+    const base = cconv.messages.length;
+    cconv.messages.push(user);
+    const confirm = (info) => {
+      if (cfg('confirmAlways') || images.length) return waitForConfirm(emit, signal, info);
+      emit({ t: 'status', v: `⚙️ ${info.title}` });
+      return Promise.resolve(true);
+    };
+    let model = await cloudModel(false);
+    try {
+      for (let step = 0; step < MAX_STEPS; step++) {
+        if (signal.aborted) throw new AbortedError();
+        let emitted = false;
+        const scenes = createSceneFilter({ emitText: (v) => { if (v.trim()) emitted = true; emit({ t: 'text', v }); }, emitVisual: (v) => emit({ t: 'visual', v }), evidence });
+        let msg;
+        try {
+          msg = await cloud.chatOnce({ key: cfg('cloudKey'), model, messages: [{ role: 'system', content: sys }, ...cconv.messages], tools, signal, onText: (d) => scenes.push(d) });
+        } catch (err) {
+          if (err instanceof cloud.CloudError && err.kind === 'model' && step === 0) { // model adı değişmiş: yenisini seç
+            model = await cloudModel(true);
+            step--;
+            continue;
+          }
+          throw err;
+        }
+        scenes.flush();
+        if (!msg.tool_calls && !emitted) {
+          const plain = String(msg.content || '').replace(/\[\[[\s\S]*?\]\]/g, ' ').replace(/\s+/g, ' ').trim();
+          emit({ t: 'text', v: plain || 'Efendim, bir aksilik oldu; bir daha söyler misiniz?' });
+        }
+        const stored = { role: 'assistant', content: msg.content || '' };
+        if (msg.tool_calls) stored.tool_calls = msg.tool_calls;
+        cconv.messages.push(stored);
+        if (!msg.tool_calls) return;
+        for (const tc of msg.tool_calls) {
+          let args = {};
+          try { args = JSON.parse(tc.function.arguments || '{}'); } catch { args = {}; }
+          const out = await runTool(tc.function.name, args, { emit, signal, confirm, evidence, homeCity: cfg('homeCity'), home: home() });
+          if (signal.aborted) throw new AbortedError();
+          cconv.messages.push({ role: 'tool', tool_call_id: tc.id, name: tc.function.name, content: String(out.error ? 'HATA: ' + out.error : out.result).slice(0, 12000) });
+        }
+      }
+      emit({ t: 'text', v: ' Bu iş çok fazla adım gerektirdi, burada durdum efendim.' });
+    } catch (err) {
+      cconv.messages.length = base;
+      throw err;
+    }
+  }
 
   async function localAgentLoop(emit, signal, text, images) {
     const evidence = { text: '', wiki: new Map() };
@@ -957,6 +1048,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       const st = st0;
       if (st.running && local.has(st.models, local.VISION_MODEL)) {
         msgUser.images = images.map((im) => im.data);
+        msgUser.content += '\n(Görüntüyü yalnızca Türkçe, 1-3 cümleyle anlat. Başka dil kullanma.)';
         model = local.VISION_MODEL;
         tools = []; // görüntü modeli yalnızca bakıp anlatır
       } else {
@@ -977,14 +1069,14 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       for (let step = 0; step < MAX_STEPS; step++) {
         if (signal.aborted) throw new AbortedError();
         let emittedText = false;
-        const scenes = createSceneFilter({ emitText: (v) => { if (v.trim()) emittedText = true; emit({ t: 'text', v }); }, emitVisual: (v) => emit({ t: 'visual', v }), evidence });
+        const scenes = createSceneFilter({ emitText: (v) => { v = v.replace(CJK, ''); if (v.trim()) emittedText = true; emit({ t: 'text', v }); }, emitVisual: (v) => emit({ t: 'visual', v }), evidence });
         const msg = await local.chatOnce({ model, messages: [{ role: 'system', content: sys }, ...lconv.messages], tools, signal,
           onText: (d) => scenes.push(d),
           onSlow: () => emit({ t: 'status', v: '🧠 Bedava beyin hazırlanıyor (ilk açılışta 10-30 sn sürebilir)…' }) });
         scenes.flush();
         // Model yalnızca görsel işaret yazıp metin üretmediyse (ya da işareti kapatmadıysa) düz metni oku.
         if (!msg.tool_calls) {
-          const plain = msg.content.replace(/\[\[[\s\S]*?\]\]/g, ' ').replace(/\[\[[\s\S]*$/, ' ').replace(/\s+/g, ' ').trim();
+          const plain = msg.content.replace(CJK, '').replace(/\[\[[\s\S]*?\]\]/g, ' ').replace(/\[\[[\s\S]*$/, ' ').replace(/\s+/g, ' ').trim();
           if (!plain) emit({ t: 'text', v: 'Efendim, bu sefer bir cevap oluşturamadım. Bir daha söyler misiniz?' });
           else if (!emittedText) emit({ t: 'text', v: plain });
         }
@@ -1133,13 +1225,19 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
 
     // Hangi beyin? yerel: hep bedava · claude: Claude, olmazsa bedava · karma: bedava, "Claude'a sor" denirse Claude.
     const brain = cfg('brain');
-    const wantsClaude = brain === 'claude' || (brain === 'karma' && /claude/i.test(text));
+    // Canlı kameradan kendiliğinden eklenen kare: bilgisayardaki beyin için yalnızca görüntü sorulduysa kullanılır
+    // (yoksa komut bilmeyen görüntü modeline geçip "sesi aç" gibi istekleri yapamıyordu).
+    const autoImage = req.body && req.body.auto === true;
+    const visualAsk = /kamera|görüntü|ekran|bak|gör|resim|fotoğraf|elimde|bu ne|neye benz/i.test(text);
+    const localImages = autoImage && !visualAsk ? [] : images;
+    const imgText = autoImage ? text + '\n(Canlı kamera açık: ekteki görüntü şu anki kamera karesi; soru onunla ilgili değilse görüntüyü anma.)' : text;
+    const wantsClaude = brain === 'claude' || ((brain === 'karma' || brain === 'bulut') && /claude/i.test(text));
     const useClaude = wantsClaude && cfg('claudeKey') && Date.now() > claudeDownUntil;
 
     const runLocal = async (note) => {
       if (note) emit({ t: 'status', v: note });
       try {
-        await localAgentLoop(emit, ac.signal, text, images);
+        await localAgentLoop(emit, ac.signal, text, localImages);
         conv.lastActive = Date.now();
       } catch (err) {
         if (ac.signal.aborted || err instanceof AbortedError || (err && err.name === 'AbortError')) return;
@@ -1148,7 +1246,33 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       }
     };
 
+    const runCloud = async () => {
+      try {
+        await cloudAgentLoop(emit, ac.signal, imgText, images);
+        conv.lastActive = Date.now();
+        return true;
+      } catch (err) {
+        if (ac.signal.aborted || err instanceof AbortedError || (err && err.name === 'AbortError')) return true;
+        console.error('Gemini hatası:', err && err.message);
+        if (err instanceof cloud.CloudError) {
+          if (err.kind === 'quota') cloudDownUntil = Date.now() + 15 * 60_000;
+          else if (err.kind === 'net') cloudDownUntil = Date.now() + 60_000;
+          await runLocal(err.kind === 'quota' ? '🆓 Gemini günlük sınırı doldu, bilgisayardaki beyin cevaplıyor'
+            : err.kind === 'key' ? '⚠️ Gemini anahtarı geçersiz (AYARLAR → Beyin), bilgisayardaki beyin cevaplıyor'
+              : '🆓 Gemini\'ye ulaşılamadı, bilgisayardaki beyin cevaplıyor');
+          return true;
+        }
+        emit({ t: 'error', v: 'Gemini cevap veremedi, tekrar dener misiniz?' });
+        return true;
+      }
+    };
+
     try {
+      if (brain === 'bulut' && !/claude/i.test(text)) {
+        if (cfg('cloudKey') && Date.now() > cloudDownUntil) await runCloud();
+        else await runLocal(cfg('cloudKey') ? '🆓 Gemini kısa süreliğine kapalı, bilgisayardaki beyin cevaplıyor' : '');
+        return;
+      }
       if (!useClaude) {
         await runLocal(wantsClaude && !cfg('claudeKey') ? '🆓 Claude anahtarı yok, bedava beyin cevaplıyor' : '');
         return;
@@ -1158,7 +1282,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       conv.messages.push({
         role: 'user',
         content: images.length
-          ? [...images.map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.type, data: im.data } })), { type: 'text', text }]
+          ? [...images.map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.type, data: im.data } })), { type: 'text', text: imgText }]
           : text,
       });
       if (images.length) conv.screenSeen = true;
@@ -1297,6 +1421,19 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       let text = '';
       await local.chatOnce({ model: cfg('localModel'), messages: [{ role: 'user', content: 'Bana Türkçe tek cümleyle merhaba de.' }], signal: AbortSignal.timeout(180_000), onText: (d) => { text += d; } });
       res.json({ ok: Boolean(text.trim()), sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.trim().slice(0, 200) || '(boş cevap)' });
+    } catch (err) {
+      res.json({ ok: false, message: err.message });
+    }
+  });
+  app.post('/api/cloud/test', async (req, res) => {
+    if (!cfg('cloudKey')) return res.json({ ok: false, message: 'Önce Gemini anahtarını girip kaydedin.' });
+    const t0 = Date.now();
+    try {
+      const model = await cloudModel(true);
+      let text = '';
+      await cloud.chatOnce({ key: cfg('cloudKey'), model, messages: [{ role: 'user', content: 'Bana Türkçe tek samimi cümleyle merhaba de.' }], signal: AbortSignal.timeout(60_000), onText: (d) => { text += d; } });
+      cloudDownUntil = 0;
+      res.json({ ok: Boolean(text.trim()), model, sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.trim().slice(0, 200) || '(boş cevap)' });
     } catch (err) {
       res.json({ ok: false, message: err.message });
     }

@@ -12,6 +12,17 @@
 //  🤟 İşaret + serçe        → Jarvis ekrana baksın
 //  🤙 Başparmak + serçe     → sonraki şarkı
 //  🖖 Üç parmak yukarı/aşağı → sesi aç / kıs
+//  🙌 İki açık el yarım sn  → holografik kontrol paneli (işaret parmağıyla seç, 🤏 ile bas, iki yumruk kapatır)
+
+export const PANEL_ITEMS = [
+  { id: 'vol_up', i: '🔊', t: 'SES +' }, { id: 'vol_down', i: '🔉', t: 'SES −' },
+  { id: 'play', i: '⏯', t: 'OYNAT' }, { id: 'next', i: '⏭', t: 'SONRAKİ' },
+  { id: 'look', i: '👁', t: 'EKRANA BAK' }, { id: 'cam', i: '📷', t: 'KAMERA' },
+  { id: 'map', i: '🗺', t: 'HARİTA' }, { id: 'weather', i: '⛅', t: 'HAVA' },
+  { id: 'news', i: '📰', t: 'HABERLER' }, { id: 'full', i: '⛶', t: 'TAM EKRAN' },
+  { id: 'desk', i: '🖥', t: 'MASAÜSTÜ' }, { id: 'listen', i: '🎤', t: 'DİNLE' },
+];
+const REPEAT = new Set(['vol_up', 'vol_down']);
 
 const TIP = [4, 8, 12, 16, 20];
 const PIP = [3, 6, 10, 14, 18];
@@ -44,6 +55,10 @@ export class GestureControl {
     this.overlay = null;
     this.timer = 0;
     this.lastVideoTime = -1;
+    this.panel = null;      // açık holografik panel
+    this.duoSince = 0;      // iki açık el ne zamandır görünüyor
+    this.duoFist = 0;
+    this.noHandSince = 0;
   }
 
   async _load() {
@@ -53,7 +68,7 @@ export class GestureControl {
     const files = await FilesetResolver.forVisionTasks('/vendor/mediapipe/wasm');
     const opts = (delegate) => ({
       baseOptions: { modelAssetPath: '/vendor/hand_landmarker.task', delegate },
-      runningMode: 'VIDEO', numHands: 1,
+      runningMode: 'VIDEO', numHands: 2,
       minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.4,
     });
     try {
@@ -87,12 +102,15 @@ export class GestureControl {
     if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
     this.stream = null;
     this.video = null;
+    this._closePanel(true);
     if (this.overlay) { this.overlay.root.remove(); this.overlay = null; }
   }
 
   _makeOverlay() {
     const root = document.createElement('div');
     root.className = 'gesture-layer';
+    const ar = document.createElement('canvas');
+    ar.className = 'gesture-ar';
     const mini = document.createElement('canvas');
     mini.className = 'gesture-mini';
     mini.width = 220; mini.height = 165;
@@ -101,9 +119,9 @@ export class GestureControl {
     cur.hidden = true;
     const hint = document.createElement('div');
     hint.className = 'gesture-hint';
-    root.append(mini, cur, hint);
+    root.append(ar, mini, cur, hint);
     document.body.appendChild(root);
-    this.overlay = { root, mini, cur, hint, ctx: mini.getContext('2d') };
+    this.overlay = { root, mini, cur, hint, ctx: mini.getContext('2d'), ar, actx: ar.getContext('2d') };
   }
 
   _flash(text) {
@@ -121,9 +139,12 @@ export class GestureControl {
     this.lastVideoTime = v.currentTime;
     let res;
     try { res = this.landmarker.detectForVideo(v, performance.now()); } catch { return; }
-    const lm = res && res.landmarks && res.landmarks[0];
-    this._drawMini(lm);
+    const hands = (res && res.landmarks) || [];
+    const lm = hands[0];
+    this._drawMini(lm, hands[1]);
     const now = performance.now();
+    this._drawAR(hands, now);
+    if (this._twoHands(hands, now)) return;
     if (!lm) {
       this.cursor.ok = false;
       if (this.overlay) this.overlay.cur.hidden = true;
@@ -248,7 +269,189 @@ export class GestureControl {
     }
   }
 
-  _drawMini(lm) {
+  // Bir elin duruşu (ayna görüntüsünde)
+  _feat(lm) {
+    const P = lm.map((p) => ({ x: 1 - p.x, y: p.y }));
+    const size = d2(P[0], P[9]) || 0.1;
+    const ext = TIP.map((t, i) => d2(P[t], P[0]) > d2(P[PIP[i]], P[0]) * 1.12);
+    const [, iE, mE, rE, pE] = ext;
+    const thumbOut = d2(P[4], P[17]) > size * 0.9;
+    let pose = 'other';
+    if (iE && mE && rE && pE) pose = 'palm';
+    else if (!iE && !mE && !rE && !pE && !thumbOut) pose = 'fist';
+    else if (iE && !rE && !pE) pose = 'point';
+    return { P, size, pose, pinchD: d2(P[4], P[8]) / size };
+  }
+
+  // İki el: paneli aç/kapat ve panelde seçim. true dönerse tek el mantığı çalışmaz.
+  _twoHands(hands, now) {
+    const F = hands.map((h) => this._feat(h));
+    if (!this.panel) {
+      const duo = F.length >= 2 && F[0].pose === 'palm' && F[1].pose === 'palm';
+      if (!duo) { this.duoSince = 0; return false; }
+      if (!this.duoSince) this.duoSince = now;
+      if (now - this.duoSince > 450) { this.duoSince = 0; this._openPanel(now); }
+      return true; // iki açık el varken tek el hareketleri (dinle vb.) tetiklenmesin
+    }
+    const p = this.panel;
+    if (!F.length) {
+      if (!this.noHandSince) this.noHandSince = now;
+      if (now - this.noHandSince > 1500) this._closePanel();
+      this._panelHover(null, now);
+      return true;
+    }
+    this.noHandSince = 0;
+    if (F.length >= 2 && F[0].pose === 'fist' && F[1].pose === 'fist') {
+      if (!this.duoFist) this.duoFist = now;
+      if (now - this.duoFist > 350) { this.duoFist = 0; this._closePanel(); return true; }
+    } else this.duoFist = 0;
+    // İşaretçi: işaret eden (yoksa ilk) el
+    let k = F.findIndex((f) => f.pose === 'point' || f.pinchD < 0.4);
+    if (k < 0) k = 0;
+    const f = F[k];
+    const tx = Math.max(0, Math.min(1, (f.P[8].x - 0.15) / 0.7)) * window.innerWidth;
+    const ty = Math.max(0, Math.min(1, (f.P[8].y - 0.1) / 0.65)) * window.innerHeight;
+    p.px = p.px == null ? tx : p.px + (tx - p.px) * 0.5;
+    p.py = p.py == null ? ty : p.py + (ty - p.py) * 0.5;
+    p.ptr.style.transform = `translate(${p.px}px, ${p.py}px)`;
+    // En yakın düğme
+    let best = null, bd = Infinity;
+    for (const it of p.items) {
+      const r = it.el.getBoundingClientRect();
+      const d = Math.hypot(r.left + r.width / 2 - p.px, r.top + r.height / 2 - p.py);
+      if (d < bd) { bd = d; best = it; }
+    }
+    const hit = best && bd < Math.max(60, best.el.offsetWidth * 0.75) ? best : null;
+    this._panelHover(hit, now);
+    // 🤏 bas (ya da 1,2 sn üstünde bekle)
+    const pinchNow = p.pinch ? f.pinchD < 0.36 : f.pinchD < 0.27;
+    p.ptr.classList.toggle('pinch', pinchNow);
+    if (pinchNow && !p.pinch && hit) this._panelFire(hit, now);
+    else if (pinchNow && hit && REPEAT.has(hit.id) && now - p.firedAt > 350) this._panelFire(hit, now);
+    else if (hit && !pinchNow && now - p.hoverSince > 1200 && now - p.firedAt > 900) this._panelFire(hit, now);
+    p.pinch = pinchNow;
+    return true;
+  }
+
+  _openPanel(now) {
+    if (this.panel || !this.overlay) return;
+    const root = document.createElement('div');
+    root.className = 'holo-panel';
+    root.innerHTML = '<svg class="holo-rings" viewBox="-200 -200 400 400" aria-hidden="true">'
+      + '<circle r="190" class="r1"/><circle r="150" class="r2"/><circle r="104" class="r3"/><circle r="62" class="r4"/>'
+      + '<g class="ticks">' + Array.from({ length: 72 }, (_, i) => `<line x1="0" y1="-178" x2="0" y2="${i % 6 ? -172 : -166}" transform="rotate(${i * 5})"/>`).join('') + '</g></svg>'
+      + '<div class="holo-core"><b>J.A.R.V.I.S</b><span>KONTROL</span><small class="holo-time"></small></div>';
+    const items = [];
+    const all = [...PANEL_ITEMS, { id: 'close', i: '✕', t: 'KAPAT' }];
+    all.forEach((it, i) => {
+      const el = document.createElement('div');
+      el.className = 'holo-item' + (it.id === 'close' ? ' holo-close' : '');
+      el.dataset.id = it.id;
+      if (it.id !== 'close') {
+        const a = (i / PANEL_ITEMS.length) * Math.PI * 2 - Math.PI / 2;
+        el.style.setProperty('--x', Math.cos(a).toFixed(3));
+        el.style.setProperty('--y', Math.sin(a).toFixed(3));
+        el.style.animationDelay = `${i * 25}ms`;
+      }
+      el.innerHTML = `<i>${it.i}</i><span>${it.t}</span>`;
+      root.appendChild(el);
+      items.push({ id: it.id, t: it.t, el });
+    });
+    const ptr = document.createElement('div');
+    ptr.className = 'holo-ptr';
+    root.appendChild(ptr);
+    this.overlay.root.appendChild(root);
+    this.overlay.cur.hidden = true;
+    const t = root.querySelector('.holo-time');
+    const tick = () => { t.textContent = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }); };
+    tick();
+    this.panel = { root, items, ptr, hover: null, hoverSince: 0, firedAt: now, pinch: true, px: null, py: null, clock: setInterval(tick, 1000) };
+    this.noHandSince = 0;
+    this._flash('🙌 KONTROL PANELİ');
+    this.onAction('panel_open');
+  }
+
+  _closePanel(silent) {
+    const p = this.panel;
+    if (!p) return;
+    this.panel = null;
+    clearInterval(p.clock);
+    p.root.classList.add('out');
+    setTimeout(() => p.root.remove(), 260);
+    if (!silent) { this._flash('PANEL KAPANDI'); this.onAction('panel_close'); }
+  }
+
+  _panelHover(it, now) {
+    const p = this.panel;
+    if (!p || p.hover === it) {
+      if (p && it) it.el.style.setProperty('--p', Math.min(1, (now - p.hoverSince) / 1200).toFixed(2));
+      return;
+    }
+    if (p.hover) { p.hover.el.classList.remove('hover'); p.hover.el.style.setProperty('--p', 0); }
+    p.hover = it;
+    p.hoverSince = now;
+    if (it) it.el.classList.add('hover');
+  }
+
+  _panelFire(it, now) {
+    const p = this.panel;
+    p.firedAt = now;
+    p.hoverSince = now + 600; // bekleme halkası yeniden dolsun
+    it.el.classList.remove('fire'); void it.el.offsetWidth; it.el.classList.add('fire');
+    if (it.id === 'close') { this._closePanel(); return; }
+    this._flash(it.t);
+    this.onAction('panel', { id: it.id });
+    if (!REPEAT.has(it.id) && !['play', 'next'].includes(it.id)) setTimeout(() => this._closePanel(true), 350);
+  }
+
+  // Tam ekran holografik el iskeletleri
+  _drawAR(hands, now) {
+    if (!this.overlay) return;
+    const { ar, actx: ctx } = this.overlay;
+    const W = window.innerWidth, H = window.innerHeight;
+    if (ar.width !== W || ar.height !== H) { ar.width = W; ar.height = H; }
+    ctx.clearRect(0, 0, W, H);
+    if (!hands.length) return;
+    const strong = !!this.panel;
+    const map = (p) => ({ x: (1 - p.x) * W, y: p.y * H });
+    hands.forEach((lm, h) => {
+      const pts = lm.map(map);
+      const col = h ? '224,164,106' : '95,208,228';
+      ctx.lineWidth = strong ? 3 : 2;
+      ctx.strokeStyle = `rgba(${col},${strong ? 0.85 : 0.35})`;
+      ctx.shadowColor = `rgb(${col})`;
+      ctx.shadowBlur = strong ? 16 : 8;
+      ctx.beginPath();
+      for (const [a, b] of BONES) { ctx.moveTo(pts[a].x, pts[a].y); ctx.lineTo(pts[b].x, pts[b].y); }
+      ctx.stroke();
+      ctx.fillStyle = `rgba(232,251,255,${strong ? 0.95 : 0.5})`;
+      for (let i = 0; i < pts.length; i++) {
+        ctx.beginPath();
+        ctx.arc(pts[i].x, pts[i].y, TIP.includes(i) ? 5 : 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Avuç içi: dönen hedef halkası ve veri etiketi
+      const c = pts[9];
+      const r = Math.max(26, Math.hypot(pts[0].x - pts[9].x, pts[0].y - pts[9].y) * 0.55);
+      const rot = now / 600 * (h ? -1 : 1);
+      ctx.lineWidth = 1.5;
+      for (let k = 0; k < 3; k++) {
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, r, rot + k * 2.094, rot + k * 2.094 + 1.3);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, r * 0.55, -rot, -rot + 4.2);
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.fillStyle = `rgba(${col},${strong ? 0.9 : 0.5})`;
+      ctx.fillText(`EL-${h + 1} · ${(lm[9].x * 100).toFixed(0)}:${(lm[9].y * 100).toFixed(0)}`, c.x + r + 8, c.y - 4);
+      ctx.fillText(`Z ${(lm[8].z * -100).toFixed(1)}`, c.x + r + 8, c.y + 10);
+    });
+  }
+
+  _drawMini(lm, lm2) {
     if (!this.overlay) return;
     const { ctx, mini } = this.overlay;
     const W = mini.width, H = mini.height;
@@ -277,10 +480,19 @@ export class GestureControl {
     ctx.stroke();
     ctx.fillStyle = '#e8fbff';
     for (const i of TIP) { ctx.beginPath(); ctx.arc(pts[i].x, pts[i].y, 3, 0, Math.PI * 2); ctx.fill(); }
+    if (lm2) {
+      const q = lm2.map((p) => ({ x: (1 - p.x) * W, y: p.y * H }));
+      ctx.strokeStyle = 'rgba(224,164,106,0.9)';
+      ctx.shadowColor = '#e0a46a';
+      ctx.beginPath();
+      for (const [a, b] of BONES) { ctx.moveTo(q[a].x, q[a].y); ctx.lineTo(q[b].x, q[b].y); }
+      ctx.stroke();
+    }
     ctx.shadowBlur = 0;
     ctx.fillStyle = 'rgba(95,208,228,0.9)';
     ctx.font = '11px ui-monospace, monospace';
     const names = { palm: 'AÇIK EL', fist: 'YUMRUK', two: 'KAYDIR', point: 'İMLEÇ', three: 'SES', like: 'ONAY', dislike: 'VAZGEÇ', rock: 'EKRANA BAK', shaka: 'SONRAKİ', other: 'EL' };
-    ctx.fillText((this.pinch ? 'TIKLA' : names[this.pose] || 'EL') + (this.mode === 'pc' ? ' · FARE' : ''), 10, H - 10);
+    if (this.panel) { ctx.fillText('PANEL · 🤏 SEÇ · ✊✊ KAPAT', 10, H - 10); return; }
+    ctx.fillText((lm2 ? '2 EL · ' : '') + (this.pinch ? 'TIKLA' : names[this.pose] || 'EL') + (this.mode === 'pc' ? ' · FARE' : ''), 10, H - 10);
   }
 }

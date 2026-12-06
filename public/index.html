@@ -286,12 +286,22 @@
         <h3>Beyin <span class="sub2">(bedava ve sınırsız seçenek var)</span></h3>
         <label class="field">Jarvis kimle düşünsün?
           <select id="set-brain">
+            <option value="bulut">⭐ Bedava ve çok akıllı: Google Gemini (sınır dolarsa bilgisayardaki beyin)</option>
             <option value="karma">🆓 Bedava (bilgisayarımda) · "Claude'a sor" dersem Claude</option>
             <option value="yerel">🆓 Yalnızca bedava (hiç kredi harcama)</option>
             <option value="claude">Claude (ücretli) · kredi biterse bedavaya geç</option>
           </select>
         </label>
-        <label class="field">Bedava model
+        <div class="cloud-box">
+          <label class="field">Gemini anahtarı (ücretsiz, kart gerekmez)
+            <input id="set-cloud-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza...">
+          </label>
+          <p class="help">1) Aşağıdaki düğmeye basın → Google hesabınızla girin → <b>Create API key</b> → kopyalayın → buraya yapıştırın. 2) "Gemini'yi dene"ye basın.</p>
+          <button id="cloud-get" type="button" class="wide">Ücretsiz Gemini anahtarı al (aistudio.google.com)</button>
+          <button id="cloud-test" type="button" class="wide">▶ Gemini'yi kaydet ve dene</button>
+          <p id="cloud-line" class="test-line"></p>
+        </div>
+        <label class="field">Bilgisayardaki bedava model (yedek)
           <select id="set-local-model"></select>
         </label>
         <p id="local-status" class="test-line">Durum denetleniyor…</p>
@@ -364,6 +374,7 @@
           </select>
         </label>
         <table class="gest-help">
+          <tr><td>🙌 İki açık el (yarım sn)</td><td><b>Holografik kontrol paneli</b>: ☝️ ile seç, 🤏 bas (ya da 1 sn bekle) · ✊✊ kapatır</td></tr>
           <tr><td>☝️ İşaret parmağı</td><td>İmleci gezdir</td></tr>
           <tr><td>🤏 Başparmak + işaret</td><td>Tıkla · basılı tut: sürükle</td></tr>
           <tr><td>✌️ İki parmak yukarı/aşağı</td><td>Kaydır</td></tr>

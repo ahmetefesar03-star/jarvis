@@ -13,6 +13,7 @@ const LABELS = {
 };
 const SENS_KEY = 'asistan.sensitivity';
 
+const JSON_POST = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }; // sunucu yalnızca JSON POST kabul eder
 const $ = (id) => document.getElementById(id);
 const statusEl = $('status');
 const youEl = $('caption-you');
@@ -388,9 +389,10 @@ async function handleUserText(text, my) {
     if (my !== session) return;
     let images = takeAttachments();
     let sendText = text;
+    let autoImg = false;
     if (!images.length && liveStream) { // canlı kamera açıkken her mesajda güncel kare gider
       const shot = await liveFrame().catch(() => null);
-      if (shot) { images = [shot]; sendText = text + '\n(Canlı kamera açık: ekteki görüntü şu anki kamera karesi.)'; }
+      if (shot) { images = [shot]; autoImg = true; sendText = text + '\n(Canlı kamera açık: ekteki görüntü şu anki kamera karesi.)'; }
     } else if (!images.length && CAMERA_RE.test(text)) {
       setActivity('🎥 Kameradan görüntü alınıyor…');
       const shot = await captureCamera().catch((err) => { showNotice('Kamera açılamadı: ' + errorMessage(err)); return null; });
@@ -402,7 +404,7 @@ async function handleUserText(text, my) {
       if (my !== session) return;
       if (shot) images = [shot];
     }
-    await askClaude(sendText, onEvent, chatAbort.signal, images);
+    await askClaude(autoImg ? text : sendText, onEvent, chatAbort.signal, images, autoImg);
   } catch (err) {
     if (my !== session || err.name === 'AbortError') return;
     const msg = err instanceof ChatError ? err.message : 'Bağlantı kesildi.';
@@ -697,7 +699,7 @@ async function refreshLocal() {
 }
 let localPoll = 0;
 $('local-install').addEventListener('click', async () => {
-  await fetch('/api/local/install', { method: 'POST' }).catch(() => {});
+  await fetch('/api/local/install', JSON_POST).catch(() => {});
   $('local-status').textContent = 'İndirme sayfası açıldı: OllamaSetup.exe\'yi indirip kurun. Kurulum bitince burası kendiliğinden yenilenir…';
   clearInterval(localPoll);
   localPoll = setInterval(async () => {
@@ -741,11 +743,22 @@ async function pullModel(model, btn) {
     bar.hidden = true;
   }
 }
+$('cloud-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  const el = $('cloud-line');
+  if ($('set-cloud-key').value.trim()) { await saveSettings(); $('set-cloud-key').placeholder = 'Kayıtlı'; }
+  el.textContent = '⏳ Deneniyor…';
+  el.className = 'test-line';
+  const j = await (await fetch('/api/cloud/test', JSON_POST)).json();
+  el.textContent = j.ok ? `✓ ${j.model} · ${j.sn} sn: "${j.text}"` : `✗ ${j.message || j.text}`;
+  el.className = 'test-line ' + (j.ok ? 'ok' : 'err');
+  if (j.ok) speaker.announce(j.text);
+}));
+$('cloud-get').addEventListener('click', () => window.open('https://aistudio.google.com/apikey', '_blank'));
 $('local-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
   const el = $('local-test-line');
   el.textContent = '⏳ Deneniyor… (ilk açılışta 10-30 sn sürebilir)';
   el.className = 'test-line';
-  const j = await (await fetch('/api/local/test', { method: 'POST' })).json();
+  const j = await (await fetch('/api/local/test', JSON_POST)).json();
   el.textContent = j.ok ? `✓ ${j.sn} sn'de cevap verdi: "${j.text}"` : `✗ ${j.message || j.text}`;
   el.className = 'test-line ' + (j.ok ? 'ok' : 'err');
   if (j.ok) speaker.announce(j.text);
@@ -810,6 +823,9 @@ async function openSettings() {
     setXiKey.placeholder = st.xiKeySet ? `Kayıtlı (${st.xiKeyHint}). Değiştirmek için yenisini yapıştırın` : 'ElevenLabs anahtarı';
     setModel.value = st.model;
     $('set-brain').value = st.brain || 'karma';
+    $('set-cloud-key').value = '';
+    $('set-cloud-key').placeholder = st.cloudKeySet ? `Kayıtlı (${st.cloudKeyHint}). Değiştirmek için yenisini yapıştırın` : 'AIza...';
+    $('cloud-line').textContent = st.cloudKeySet ? `Model: ${st.cloudModel || 'ilk soruda otomatik seçilecek'}` : '';
     const lm = $('set-local-model');
     lm.replaceChildren(...(st.localModels || []).map((m) => Object.assign(document.createElement('option'), { value: m.id, textContent: m.ad })));
     lm.value = st.localModel;
@@ -843,6 +859,7 @@ async function saveSettings() {
   const body = {
     model: setModel.value,
     brain: $('set-brain').value,
+    cloudKey: $('set-cloud-key').value.trim() || undefined,
     localModel: $('set-local-model').value || undefined,
     xiModel: setXiModel.value,
     web: setWeb.checked,
@@ -1017,7 +1034,7 @@ if (IS_APP) {
     if (!h) return;
     const ls = await fetch('/api/local/status').then((r) => r.json()).catch(() => null);
     const localOk = ls && ls.modelReady;
-    if (h.brain === 'claude' ? !(h.keysConfigured && h.keysConfigured.claude) : !localOk) openSettings();
+    if (h.brain === 'claude' ? !(h.keysConfigured && h.keysConfigured.claude) : h.brain === 'bulut' ? !h.cloudKey && !localOk : !localOk) openSettings();
   });
 }
 
@@ -1114,7 +1131,8 @@ function updateIndicators(health) {
     if (health.brain === 'claude') {
       setIndicator('ind-brain', health.keysConfigured && health.keysConfigured.claude, health.keysConfigured && health.keysConfigured.claude ? name : 'ANAHTAR YOK');
     } else {
-      setIndicator('ind-brain', true, health.brain === 'yerel' ? 'BEDAVA' : 'BEDAVA+CLAUDE');
+      setIndicator('ind-brain', health.brain !== 'bulut' || health.cloudKey,
+        health.brain === 'bulut' ? (health.cloudKey ? 'GEMİNİ' : 'ANAHTAR YOK') : health.brain === 'yerel' ? 'BEDAVA' : 'BEDAVA+CLAUDE');
     }
   }
 }
@@ -1881,6 +1899,25 @@ const gesture = new GestureControl({
       case 'stop':
         if (state !== 'uyku') { goSleep(); showNotice('✊ Durduruldu.'); }
         break;
+      case 'panel': {
+        const ask = (t) => { cancelAll(); handleUserText(t, session); };
+        const act = {
+          vol_up: () => { postInput({ a: 'key', k: 'VOLUP' }); postInput({ a: 'key', k: 'VOLUP' }); },
+          vol_down: () => { postInput({ a: 'key', k: 'VOLDOWN' }); postInput({ a: 'key', k: 'VOLDOWN' }); },
+          play: () => postInput({ a: 'key', k: 'PLAYPAUSE' }),
+          next: () => postInput({ a: 'key', k: 'NEXT' }),
+          look: () => ask('Ekrana bak, ne görüyorsun? Kısaca anlat.'),
+          cam: () => toggleLive(),
+          map: () => ask('Haritayı aç, bulunduğum yeri göster.'),
+          weather: () => ask('Bugün hava nasıl?'),
+          news: () => ask('Son dakika haberlerini aç ve kısaca özetle.'),
+          full: () => postInput({ a: 'key', k: 'F11' }),
+          desk: () => postInput({ a: 'combo', keys: ['LWIN', 'D'] }),
+          listen: () => { orb.pulse(); listenTurn(); },
+        }[d.id];
+        if (act) act();
+        break;
+      }
       default: break;
     }
   },

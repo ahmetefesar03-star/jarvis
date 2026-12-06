@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const SECRETS = new Set(['claudeKey', 'xiKey', 'phoneKey']);
+const SECRETS = new Set(['claudeKey', 'xiKey', 'phoneKey', 'cloudKey']);
 
 const DEFAULTS = {
   model: 'claude-opus-5-5',
@@ -17,8 +17,9 @@ const DEFAULTS = {
   xiModel: 'eleven_flash_v2_5',
   homeCity: 'İstanbul',
   sttModel: 'scribe_v1',
-  brain: 'karma',          // yerel: yalnızca bedava model · karma: bedava model, gerektiğinde Claude · claude
+  brain: 'bulut',          // bulut: bedava Gemini (yoksa bilgisayardaki model) · yerel · karma · claude
   localModel: 'qwen3:8b',
+  cloudModel: '',          // boşsa en iyi Gemini Flash modeli kendiliğinden seçilir
   phone: false,            // telefondan bağlanma (aynı Wi-Fi)
   phoneRemote: false,      // evin dışından da (Cloudflare hızlı tüneli)
 };

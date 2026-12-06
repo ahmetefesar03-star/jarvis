@@ -509,3 +509,39 @@ body::after { content: ''; position: fixed; inset: 0; pointer-events: none; z-in
 .cam-card.cam-big { position: fixed; left: 50%; top: 50%; width: min(86vw, 1280px); max-width: none; transform: translate(-50%, -50%); z-index: 80; margin: 0; box-shadow: 0 0 40px rgba(95, 208, 228, 0.35); border-color: rgba(95, 208, 228, 0.7); }
 .col-left .cam-card.cam-big { transform: translate(-50%, -50%); }
 body.cam-big-on .col-left { transform: none; z-index: 80; overflow: visible; }
+.cloud-box { border: 1px solid rgba(95, 208, 228, 0.18); border-radius: 8px; padding: 8px 10px; margin: 8px 0; background: rgba(95, 208, 228, 0.03); }
+/* 2.13: iki elle holografik kontrol paneli */
+.gesture-ar { position: absolute; inset: 0; width: 100%; height: 100%; }
+.holo-panel { position: absolute; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at 50% 50%, rgba(8, 40, 52, 0.82), rgba(2, 8, 12, 0.9) 70%); backdrop-filter: blur(4px); animation: holo-in 0.3s ease-out; --R: min(34vh, 30vw); }
+.holo-panel::before { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(0deg, rgba(95, 208, 228, 0.05) 0 1px, transparent 1px 4px); pointer-events: none; }
+.holo-panel.out { animation: holo-out 0.26s ease-in forwards; }
+@keyframes holo-in { from { opacity: 0; transform: scale(1.08); filter: blur(4px); } to { opacity: 1; transform: none; filter: none; } }
+@keyframes holo-out { to { opacity: 0; transform: scale(0.92); filter: blur(4px); } }
+.holo-rings { position: absolute; width: calc(var(--R) * 2.5); height: calc(var(--R) * 2.5); left: 50%; top: 50%; transform: translate(-50%, -50%); overflow: visible; }
+.holo-rings circle { fill: none; stroke: rgba(95, 208, 228, 0.35); stroke-width: 1; }
+.holo-rings .r1 { stroke-dasharray: 4 10; animation: holo-spin 30s linear infinite; transform-origin: 0 0; }
+.holo-rings .r2 { stroke: rgba(95, 208, 228, 0.55); stroke-dasharray: 160 40 20 40; animation: holo-spin 14s linear infinite reverse; transform-origin: 0 0; }
+.holo-rings .r3 { stroke: rgba(224, 164, 106, 0.4); stroke-dasharray: 2 6; animation: holo-spin 20s linear infinite; transform-origin: 0 0; }
+.holo-rings .r4 { stroke: rgba(95, 208, 228, 0.7); stroke-width: 2; stroke-dasharray: 60 30; animation: holo-spin 6s linear infinite reverse; transform-origin: 0 0; }
+.holo-rings .ticks line { stroke: rgba(95, 208, 228, 0.5); }
+.holo-rings .ticks { animation: holo-spin 60s linear infinite; transform-origin: 0 0; }
+@keyframes holo-spin { to { transform: rotate(360deg); } }
+.holo-core { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; color: #9fe6f2; letter-spacing: 0.3em; text-shadow: 0 0 12px #5fd0e4; display: flex; flex-direction: column; gap: 4px; margin-top: calc(var(--R) * -0.32); }
+.holo-core b { font-size: 1.3rem; }
+.holo-core span { font-size: 0.7rem; opacity: 0.8; }
+.holo-core small { font-family: ui-monospace, monospace; font-size: 0.8rem; color: #e0a46a; }
+.holo-item { position: absolute; left: 50%; top: 50%; width: 92px; height: 92px; margin: -46px; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; transform: translate(calc(var(--x, 0) * var(--R)), calc(var(--y, 0) * var(--R))); background: radial-gradient(circle, rgba(10, 50, 64, 0.85), rgba(5, 20, 28, 0.85)); border: 1px solid rgba(95, 208, 228, 0.5); box-shadow: 0 0 14px rgba(95, 208, 228, 0.25), inset 0 0 14px rgba(95, 208, 228, 0.15); color: #cff6fd; animation: holo-pop 0.35s ease-out backwards; transition: box-shadow 0.12s, border-color 0.12s, background 0.12s; --p: 0; }
+.holo-item::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; background: conic-gradient(#5fd0e4 calc(var(--p) * 360deg), transparent 0); -webkit-mask: radial-gradient(circle, transparent 47px, #000 48px); mask: radial-gradient(circle, transparent 47px, #000 48px); opacity: 0.9; }
+.holo-item i { font-style: normal; font-size: 1.7rem; line-height: 1; }
+.holo-item span { font-size: 0.6rem; letter-spacing: 0.15em; }
+.holo-item.hover { border-color: #e8fbff; background: radial-gradient(circle, rgba(30, 110, 130, 0.95), rgba(8, 40, 52, 0.9)); box-shadow: 0 0 28px #5fd0e4, inset 0 0 20px rgba(95, 208, 228, 0.5); }
+.holo-item.fire { animation: holo-fire 0.4s ease-out; }
+.holo-close { width: 70px; height: 70px; margin: -35px; transform: translate(0, calc(var(--R) * 0.2)); border-color: rgba(224, 120, 106, 0.6); }
+.holo-close::after { -webkit-mask: radial-gradient(circle, transparent 36px, #000 37px); mask: radial-gradient(circle, transparent 36px, #000 37px); }
+@keyframes holo-pop { from { opacity: 0; transform: translate(0, 0) scale(0.3); } }
+@keyframes holo-fire { 0% { box-shadow: 0 0 60px #e8fbff; background: rgba(150, 240, 255, 0.9); } 100% { box-shadow: 0 0 14px rgba(95, 208, 228, 0.25); } }
+.holo-ptr { position: absolute; left: -18px; top: -18px; width: 36px; height: 36px; border: 2px solid #e8fbff; border-radius: 50%; box-shadow: 0 0 16px #5fd0e4; pointer-events: none; }
+.holo-ptr::before, .holo-ptr::after { content: ''; position: absolute; background: #5fd0e4; left: 50%; top: -10px; width: 1px; height: 56px; transform: translateX(-50%); }
+.holo-ptr::after { top: 50%; left: -10px; width: 56px; height: 1px; transform: translateY(-50%); }
+.holo-ptr.pinch { border-color: #e0a46a; box-shadow: 0 0 22px #e0a46a; transform-origin: center; }
+@media (max-width: 700px) { .holo-item { width: 70px; height: 70px; margin: -35px; } .holo-item i { font-size: 1.3rem; } }
