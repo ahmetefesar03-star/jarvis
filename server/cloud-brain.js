@@ -12,6 +12,21 @@ class CloudError extends Error {
   constructor(message, kind) { super(message); this.kind = kind; } // kind: key | quota | model | net | other
 }
 
+// Google'ın hata cevabını Türkçe, işe yarar bir açıklamaya çevirir.
+function explain(status, t) {
+  let msg = '', reason = '';
+  try { const j = JSON.parse(t); const e = Array.isArray(j) ? j[0].error : j.error; msg = e.message || ''; reason = JSON.stringify(e.details || '') + ' ' + (e.status || ''); } catch { msg = t; }
+  const all = msg + ' ' + reason;
+  if (/API_KEY_INVALID|API key not valid|invalid api key/i.test(all)) return { kind: 'key', text: 'Google bu anahtarı tanımıyor. aistudio.google.com/apikey sayfasında "Copy" ile anahtarın tamamını (AIza ile başlar) kopyalayıp yeniden yapıştırın.' };
+  if (/expired/i.test(all)) return { kind: 'key', text: 'Anahtarın süresi dolmuş. aistudio.google.com/apikey sayfasından yeni anahtar oluşturun.' };
+  if (/SERVICE_DISABLED|has not been used|is disabled|Generative Language API/i.test(all)) return { kind: 'key', text: 'Bu anahtarın projesinde Gemini (Generative Language API) kapalı. Anahtarı Google Cloud yerine aistudio.google.com/apikey sayfasından "Create API key" ile oluşturun.' };
+  if (/location is not supported|not available in your country|region/i.test(all)) return { kind: 'key', text: 'Google, bağlandığınız konumdan Gemini\'ye izin vermiyor. VPN açıksa kapatın (ya da desteklenen bir ülkeye geçin).' };
+  if (/API_KEY_HTTP_REFERRER|API_KEY_IP|API_KEY_ANDROID|API_KEY_IOS|referer|restricted|blocked/i.test(all)) return { kind: 'key', text: 'Anahtarda kısıtlama var (web sitesi/IP/API). AI Studio\'da kısıtlamasız yeni bir anahtar oluşturun.' };
+  if (/billing|FREE_TIER|limit: 0/i.test(all)) return { kind: 'quota', text: 'Bu modelin ücretsiz kullanımı bu hesapta kapalı ya da dolmuş. Biraz sonra yeniden deneyin.' };
+  if (status === 401 || status === 403) return { kind: 'key', text: `Google anahtarı reddetti (HTTP ${status}): ${msg.slice(0, 160)}` };
+  return null;
+}
+
 function headers(key) {
   return { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
 }
@@ -24,8 +39,12 @@ async function listModels(key) {
   } catch {
     throw new CloudError('Google\'a ulaşılamadı. İnternet bağlantısını kontrol edin.', 'net');
   }
-  if (r.status === 400 || r.status === 401 || r.status === 403) throw new CloudError('Gemini anahtarı geçersiz. aistudio.google.com/apikey sayfasından yeniden kopyalayın.', 'key');
-  if (!r.ok) throw new CloudError(`Gemini model listesi alınamadı (HTTP ${r.status}).`, 'other');
+  if (!r.ok) {
+    const t = await r.text().catch(() => '');
+    const ex = explain(r.status, t);
+    if (ex) throw new CloudError(ex.text, ex.kind);
+    throw new CloudError(`Gemini model listesi alınamadı (HTTP ${r.status}): ${t.slice(0, 160)}`, 'other');
+  }
   const j = await r.json();
   const ids = (j.data || []).map((m) => String(m.id || '').replace(/^models\//, ''))
     .filter((id) => /^gemini-/.test(id) && !/(image|tts|audio|live|embed|vision|thinking-exp|learnlm|robotics|computer)/i.test(id));
@@ -83,8 +102,9 @@ async function chatOnce({ key, model, messages, tools, signal, onText, noReason 
   }
   if (!r.ok) {
     const t = await r.text().catch(() => '');
-    if (r.status === 429) throw new CloudError(`Gemini ücretsiz sınırı doldu (${model}).`, 'quota');
-    if (r.status === 401 || r.status === 403 || /API key/i.test(t)) throw new CloudError('Gemini anahtarı geçersiz. AYARLAR → Beyin bölümünden yeniden girin.', 'key');
+    const ex = r.status === 429 ? null : explain(r.status, t);
+    if (ex && ex.kind === 'key') throw new CloudError(ex.text, 'key');
+    if (r.status === 429 || (ex && ex.kind === 'quota')) throw new CloudError(`Gemini ücretsiz sınırı doldu (${model}).`, 'quota');
     if (r.status === 404 || /not found|not supported/i.test(t)) throw new CloudError(`Gemini modeli (${model}) bulunamadı.`, 'model');
     if (r.status === 400 && /reasoning/i.test(t) && body.reasoning_effort) {
       return chatOnce({ key, model, messages, tools, signal, onText, noReason: true }); // bu model düşünme ayarını desteklemiyor
@@ -126,4 +146,4 @@ async function chatOnce({ key, model, messages, tools, signal, onText, noReason 
   }
 }
 
-module.exports = { BASE, DEFAULT_MODEL, FALLBACK_MODELS, CloudError, listModels, pickBest, toTools, chatOnce };
+module.exports = { explain, BASE, DEFAULT_MODEL, FALLBACK_MODELS, CloudError, listModels, pickBest, toTools, chatOnce };

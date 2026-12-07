@@ -195,8 +195,15 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
   });
 
   app.post('/api/settings', (req, res) => {
-    const b = req.body || {};
+    const b = { ...(req.body || {}) };
     const out = {};
+    // Gemini anahtarı (AIza…) yanlış kutuya yapıştırıldıysa doğru yere al
+    for (const k of ['claudeKey', 'xiKey']) {
+      if (typeof b[k] === 'string' && /^\s*["']?AIza/.test(b[k])) {
+        if (!(typeof b.cloudKey === 'string' && b.cloudKey.trim())) { b.cloudKey = b[k]; b.brain = 'bulut'; }
+        delete b[k];
+      }
+    }
     for (const k of ['claudeKey', 'xiKey']) {
       if (typeof b[k] === 'string' && b[k].trim()) {
         const v = b[k].trim();
@@ -211,8 +218,9 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     if (typeof b.xiModel === 'string' && XI_MODELS.has(b.xiModel)) out.xiModel = b.xiModel;
     if (typeof b.brain === 'string' && BRAINS.has(b.brain)) out.brain = b.brain;
     if (typeof b.cloudKey === 'string' && b.cloudKey.trim()) {
-      const v = b.cloudKey.trim();
-      if (v.length < 20 || v.length > 200 || /\s/.test(v)) return res.status(400).json({ message: 'Gemini anahtarı geçersiz görünüyor.', field: 'cloudKey' });
+      const v = b.cloudKey.trim().replace(/^["'`]+|["'`]+$/g, '').replace(/^(Bearer\s+|GEMINI_API_KEY\s*=\s*|key=)/i, '').trim();
+      if (v.length < 20 || v.length > 200 || /\s/.test(v)) return res.status(400).json({ message: 'Gemini anahtarı eksik ya da bozuk görünüyor: aistudio.google.com/apikey sayfasında "Copy" düğmesiyle anahtarın tamamını kopyalayın.', field: 'cloudKey' });
+      if (/^sk-ant-/.test(v)) return res.status(400).json({ message: 'Bu bir Claude anahtarı. Gemini kutusuna Google\'ın AIza… ile başlayan anahtarı gerekiyor.', field: 'cloudKey' });
       out.cloudKey = v;
       out.cloudModel = ''; // yeni anahtarla en iyi model yeniden seçilsin
       cloudDownUntil = 0;

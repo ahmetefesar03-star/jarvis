@@ -745,7 +745,14 @@ async function pullModel(model, btn) {
 }
 $('cloud-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
   const el = $('cloud-line');
-  if ($('set-cloud-key').value.trim()) { await saveSettings(); $('set-cloud-key').placeholder = 'Kayıtlı'; }
+  if ($('set-cloud-key').value.trim()) {
+    try { await saveSettings(); } catch (err) { el.textContent = '✗ ' + err.message; el.className = 'test-line err'; return; }
+    $('set-cloud-key').placeholder = 'Kayıtlı';
+  } else if (!$('set-cloud-key').placeholder.startsWith('Kayıtlı')) {
+    el.textContent = '✗ Önce anahtarı kutuya yapıştırın (aistudio.google.com/apikey → Create API key → Copy).';
+    el.className = 'test-line err';
+    return;
+  }
   el.textContent = '⏳ Deneniyor…';
   el.className = 'test-line';
   const j = await (await fetch('/api/cloud/test', JSON_POST)).json();
@@ -875,6 +882,11 @@ async function saveSettings() {
   if (body.xiKey) setXiKey.placeholder = `Kayıtlı (…${body.xiKey.slice(-4)})`;
   setClaudeKey.value = '';
   setXiKey.value = '';
+  if (body.cloudKey || /^AIza/.test(body.claudeKey || '') || /^AIza/.test(body.xiKey || '')) {
+    $('set-cloud-key').value = '';
+    $('set-cloud-key').placeholder = 'Kayıtlı';
+    if (!body.cloudKey) { $('set-brain').value = 'bulut'; setClaudeKey.placeholder = 'sk-ant-...'; setXiKey.placeholder = ''; }
+  }
   await checkSetup();
   refreshHud();
 }
