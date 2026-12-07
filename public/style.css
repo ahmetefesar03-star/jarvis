@@ -545,3 +545,11 @@ body.cam-big-on .col-left { transform: none; z-index: 80; overflow: visible; }
 .holo-ptr::after { top: 50%; left: -10px; width: 56px; height: 1px; transform: translateY(-50%); }
 .holo-ptr.pinch { border-color: #e0a46a; box-shadow: 0 0 22px #e0a46a; transform-origin: center; }
 @media (max-width: 700px) { .holo-item { width: 70px; height: 70px; margin: -35px; } .holo-item i { font-size: 1.3rem; } }
+/* 2.15: Groq ve Gemini model tablosu */
+.cloud-sep { border: 0; border-top: 1px solid rgba(95, 208, 228, 0.15); margin: 12px 0; }
+.cloud-results { font-size: 0.78rem; font-family: ui-monospace, monospace; display: grid; gap: 3px; margin-top: 6px; }
+.cloud-results div { display: flex; gap: 8px; }
+.cloud-results .ok { color: #8fe3a0; }
+.cloud-results .err { color: #e69a8f; }
+.cloud-results b { min-width: 0; flex: 0 0 auto; font-weight: 600; }
+.cloud-results span { opacity: 0.85; overflow-wrap: anywhere; }

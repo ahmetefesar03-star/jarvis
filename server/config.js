@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const SECRETS = new Set(['claudeKey', 'xiKey', 'phoneKey', 'cloudKey']);
+const SECRETS = new Set(['claudeKey', 'xiKey', 'phoneKey', 'cloudKey', 'groqKey']);
 
 const DEFAULTS = {
   model: 'claude-opus-5-5',
@@ -19,6 +19,7 @@ const DEFAULTS = {
   sttModel: 'scribe_v1',
   brain: 'bulut',          // bulut: bedava Gemini (yoksa bilgisayardaki model) · yerel · karma · claude
   localModel: 'qwen3:8b',
+  groqModel: '',           // boşsa en iyi Groq modeli kendiliğinden seçilir
   cloudModel: '',          // boşsa en iyi Gemini Flash modeli kendiliğinden seçilir
   phone: false,            // telefondan bağlanma (aynı Wi-Fi)
   phoneRemote: false,      // evin dışından da (Cloudflare hızlı tüneli)

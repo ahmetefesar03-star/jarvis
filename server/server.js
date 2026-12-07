@@ -16,6 +16,7 @@ const { createSceneFilter, CITIES } = require('./scenes');
 const data = require('./data-tools');
 const local = require('./local-brain');
 const cloud = require('./cloud-brain');
+const groq = require('./groq-brain');
 const phone = require('./phone');
 const QRCode = require('qrcode');
 const input = require('./input-helper');
@@ -164,6 +165,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       brain: cfg('brain'),
       localModel: cfg('localModel'),
       cloudKey: Boolean(cfg('cloudKey')),
+      groqKey: Boolean(cfg('groqKey')),
       web: cfg('web'),
       tts: ttsReady(),
       stt: Boolean(cfg('xiKey')),
@@ -189,6 +191,10 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       cloudKeyHint: hint('cloudKey'),
       cloudModel: cfg('cloudModel'),
       cloudErr: lastCloudErr,
+      groqKeySet: Boolean(cfg('groqKey')),
+      groqKeyHint: hint('groqKey'),
+      groqModel: cfg('groqModel'),
+      groqErr: lastGroqErr,
       web: cfg('web'),
       confirmAlways: cfg('confirmAlways'),
       homeCity: cfg('homeCity'),
@@ -199,6 +205,21 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     const b = { ...(req.body || {}) };
     const out = {};
     // Gemini anahtarı (AIza…) yanlış kutuya yapıştırıldıysa doğru yere al
+    for (const k of ['claudeKey', 'xiKey', 'cloudKey']) {
+      if (typeof b[k] === 'string' && /^\s*["']?gsk_/.test(b[k])) {
+        if (!(typeof b.groqKey === 'string' && b.groqKey.trim())) { b.groqKey = b[k]; b.brain = 'bulut'; }
+        delete b[k];
+      }
+    }
+    if (typeof b.groqKey === 'string' && /^\s*["']?AIza/.test(b.groqKey)) { if (!b.cloudKey) b.cloudKey = b.groqKey; delete b.groqKey; }
+    if (typeof b.groqKey === 'string' && b.groqKey.trim()) {
+      const v = b.groqKey.trim().replace(/^["'`]+|["'`]+$/g, '').replace(/^(Bearer\s+|GROQ_API_KEY\s*=\s*)/i, '').trim();
+      if (v.length < 20 || v.length > 200 || /\s/.test(v)) return res.status(400).json({ message: 'Groq anahtarı eksik ya da bozuk görünüyor: console.groq.com/keys sayfasında oluşturduğunuz anahtarın tamamını kopyalayın (gsk_ ile başlar).', field: 'groqKey' });
+      out.groqKey = v;
+      out.groqModel = '';
+      groqDownUntil = 0;
+      groqList = null;
+    }
     for (const k of ['claudeKey', 'xiKey']) {
       if (typeof b[k] === 'string' && /^\s*["']?AIza/.test(b[k])) {
         if (!(typeof b.cloudKey === 'string' && b.cloudKey.trim())) { b.cloudKey = b[k]; b.brain = 'bulut'; }
@@ -1028,7 +1049,46 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     lastCloudErr = lastErr.message;
     throw lastErr;
   }
-  async function cloudAgentLoop(emit, signal, text, images) {
+  // ---------- Çok hızlı bulut beyni (Groq) ----------
+  let groqDownUntil = 0;
+  let groqList = null;
+  let lastGroqErr = '';
+  const groqSkip = new Map();
+  async function groqCall(opts) {
+    const key = cfg('groqKey');
+    if (!groqList) groqList = await groq.listModels(key);
+    const hasImg = opts.messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
+    const now = Date.now();
+    let pool = groqList.filter((m) => !(groqSkip.get(m) > now));
+    if (hasImg) pool = [...pool.filter((m) => groq.VISION.test(m)), ...pool.filter((m) => !groq.VISION.test(m))];
+    const saved = cfg('groqModel');
+    if (!hasImg && saved && pool.includes(saved)) pool = [saved, ...pool.filter((m) => m !== saved)];
+    if (!pool.length) { groqSkip.clear(); pool = groqList.slice(); }
+    let lastErr;
+    let timeouts = 0;
+    for (const model of pool.slice(0, 8)) {
+      if (timeouts >= 2) break;
+      if (opts.signal && opts.signal.aborted) throw new AbortedError();
+      try {
+        const msg = await groq.chatOnce({ ...opts, key, model });
+        if (!hasImg && model !== saved) store.set({ groqModel: model });
+        lastGroqErr = '';
+        msg.model = model;
+        return msg;
+      } catch (err) {
+        if (!(err instanceof groq.GroqError) || err.kind === 'key') { lastGroqErr = String(err.message); throw err; }
+        lastErr = err;
+        console.error('Groq denemesi başarısız:', `${model}: ${err.message}`);
+        groqSkip.set(model, Date.now() + (err.kind === 'quota' ? 60_000 : err.kind === 'model' ? 3600_000 : 15_000));
+        if (err.timeout) timeouts++;
+      }
+    }
+    lastErr = lastErr || new groq.GroqError('Groq cevap vermedi.', 'net');
+    lastGroqErr = lastErr.message;
+    throw lastErr;
+  }
+
+  async function cloudAgentLoop(emit, signal, text, images, provider = 'gemini') {
     const evidence = { text: '', wiki: new Map() };
     const sys = systemPrompt() + `
 
@@ -1053,13 +1113,14 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       emit({ t: 'status', v: `⚙️ ${info.title}` });
       return Promise.resolve(true);
     };
-    let model = await cloudModel(false);
+    let model = provider === 'gemini' ? await cloudModel(false) : '';
     try {
       for (let step = 0; step < MAX_STEPS; step++) {
         if (signal.aborted) throw new AbortedError();
         let emitted = false;
         const scenes = createSceneFilter({ emitText: (v) => { if (v.trim()) emitted = true; emit({ t: 'text', v }); }, emitVisual: (v) => emit({ t: 'visual', v }), evidence });
-        const msg = await cloudCall({ model, messages: [{ role: 'system', content: sys }, ...cconv.messages], tools, signal, onText: (d) => scenes.push(d), onSlow: () => emit({ t: 'status', v: '⏳ Gemini yavaş, başka model deneniyor…' }) });
+        const req = { model, messages: [{ role: 'system', content: sys }, ...cconv.messages], tools, signal, onText: (d) => scenes.push(d), onSlow: () => emit({ t: 'status', v: '⏳ Gemini yavaş, başka model deneniyor…' }) };
+        const msg = provider === 'groq' ? await groqCall(req) : await cloudCall(req);
         model = msg.model;
         delete msg.model;
         scenes.flush();
@@ -1297,6 +1358,19 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       }
     };
 
+    const runGroq = async () => {
+      try {
+        await cloudAgentLoop(emit, ac.signal, imgText, images, 'groq');
+        conv.lastActive = Date.now();
+        return true;
+      } catch (err) {
+        if (ac.signal.aborted || err instanceof AbortedError || (err && err.name === 'AbortError')) return true;
+        console.error('Groq hatası:', err && err.message);
+        groqDownUntil = Date.now() + (err && err.kind === 'key' ? 10 * 60_000 : err && err.kind === 'quota' ? 60_000 : 20_000);
+        return false; // Gemini ya da bilgisayardaki beyin denensin
+      }
+    };
+
     const runCloud = async () => {
       try {
         await cloudAgentLoop(emit, ac.signal, imgText, images);
@@ -1320,6 +1394,10 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
 
     try {
       if (brain === 'bulut' && !/claude/i.test(text)) {
+        if (cfg('groqKey') && Date.now() > groqDownUntil) {
+          if (await runGroq()) return;
+          emit({ t: 'status', v: cfg('cloudKey') ? '⏳ Groq cevap vermedi, Gemini deneniyor' : '⏳ Groq cevap vermedi, bilgisayardaki beyin cevaplıyor' });
+        }
         if (cfg('cloudKey') && Date.now() > cloudDownUntil) await runCloud();
         else await runLocal(cfg('cloudKey') ? '🆓 Gemini kısa süreliğine kapalı, bilgisayardaki beyin cevaplıyor' : '');
         return;
@@ -1476,15 +1554,46 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       res.json({ ok: false, message: trErr(err) });
     }
   });
-  app.post('/api/cloud/test', async (req, res) => {
-    if (!cfg('cloudKey')) return res.json({ ok: false, message: 'Önce Gemini anahtarını girip kaydedin.' });
+  app.post('/api/groq/test', async (req, res) => {
+    if (!cfg('groqKey')) return res.json({ ok: false, message: 'Önce Groq anahtarını girip kaydedin.' });
     const t0 = Date.now();
     try {
-      await cloudModel(true);
+      groqList = null;
+      groqSkip.clear();
       let text = '';
-      const { model } = await cloudCall({ messages: [{ role: 'user', content: 'Bana Türkçe tek samimi cümleyle merhaba de.' }], signal: AbortSignal.timeout(120_000), onText: (d) => { text += d; } });
-      cloudDownUntil = 0;
-      res.json({ ok: Boolean(text.trim()), model, sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.replace(/\[\[[\s\S]*?\]\]/g, '').trim().slice(0, 200) || '(boş cevap)' });
+      const { model } = await groqCall({ messages: [{ role: 'user', content: 'Bana Türkçe tek samimi cümleyle merhaba de.' }], signal: AbortSignal.timeout(60_000), onText: (d) => { text += d; } });
+      groqDownUntil = 0;
+      res.json({ ok: Boolean(text.trim()), model, sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.trim().slice(0, 200) || '(boş cevap)' });
+    } catch (err) {
+      lastGroqErr = trErr(err);
+      res.json({ ok: false, message: trErr(err) });
+    }
+  });
+  // Gemini: modeller aynı anda denenir; en uygun çalışan seçilir ve her modelin sonucu gösterilir.
+  app.post('/api/cloud/test', async (req, res) => {
+    if (!cfg('cloudKey')) return res.json({ ok: false, message: 'Önce Gemini anahtarını girip kaydedin.' });
+    try {
+      cloudList = await cloud.listModels(cfg('cloudKey'));
+      const cands = cloud.rankFree(cloudList).slice(0, 10);
+      if (!cands.length) return res.json({ ok: false, message: 'Bu anahtarla kullanılabilen Gemini modeli yok.' });
+      const results = await Promise.all(cands.map(async (model) => {
+        const t0 = Date.now();
+        let text = '';
+        try {
+          await cloud.chatOnce({ key: cfg('cloudKey'), model, messages: [{ role: 'user', content: 'Bana Türkçe tek samimi cümleyle merhaba de.' }], signal: AbortSignal.timeout(30_000), onText: (d) => { text += d; } });
+          return { model, ok: Boolean(text.trim()), sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.replace(/\[\[[\s\S]*?\]\]/g, '').trim().slice(0, 160) };
+        } catch (err) {
+          if (err && err.kind === 'quota') cloudSkip.set(model, Date.now() + (err.zero ? 24 * 3600_000 : err.day ? 6 * 3600_000 : 90_000));
+          if (err && err.kind === 'model') cloudSkip.set(model, Date.now() + 24 * 3600_000);
+          return { model, ok: false, sn: ((Date.now() - t0) / 1000).toFixed(1), err: trErr(err) };
+        }
+      }));
+      const okOnes = results.filter((r) => r.ok);
+      // Sıralamada önce gelen (daha akıllı) ama çok yavaş olmayan model
+      const fastest = okOnes.reduce((m, r) => Math.min(m, Number(r.sn)), Infinity);
+      const best = okOnes.find((r) => Number(r.sn) <= Math.max(3, fastest * 2)) || okOnes[0];
+      if (best) { store.set({ cloudModel: best.model }); cloudDownUntil = 0; lastCloudErr = ''; } else lastCloudErr = 'Hiçbir Gemini modeli çalışmadı: ayrıntılar yukarıdaki listede.';
+      res.json({ ok: Boolean(best), model: best && best.model, sn: best && best.sn, text: best && best.text, results });
     } catch (err) {
       lastCloudErr = trErr(err);
       res.json({ ok: false, message: trErr(err) });

@@ -753,12 +753,44 @@ $('cloud-test').addEventListener('click', (e) => withBusy(e.currentTarget, async
     el.className = 'test-line err';
     return;
   }
+  el.textContent = '⏳ Bütün Gemini modelleri aynı anda deneniyor…';
+  el.className = 'test-line';
+  const box = $('cloud-results');
+  box.hidden = true;
+  const j = await (await fetch('/api/cloud/test', JSON_POST)).json();
+  el.textContent = j.ok ? `✓ Seçilen: ${j.model} · ${j.sn} sn: "${j.text}"` : `✗ ${j.message || 'Hiçbir Gemini modeli çalışmadı. Aşağıdaki nedenlere bakın; en kolayı Groq anahtarı eklemek.'}`;
+  el.className = 'test-line ' + (j.ok ? 'ok' : 'err');
+  if (Array.isArray(j.results)) {
+    box.replaceChildren(...j.results.map((r) => {
+      const row = document.createElement('div');
+      row.className = r.ok ? 'ok' : 'err';
+      const b = document.createElement('b');
+      b.textContent = `${r.ok ? '✓' : '✗'} ${r.model}`;
+      const sp = document.createElement('span');
+      sp.textContent = r.ok ? `${r.sn} sn` : r.err;
+      row.append(b, sp);
+      return row;
+    }));
+    box.hidden = false;
+  }
+  if (j.ok) speaker.announce(j.text);
+}));
+$('groq-get').addEventListener('click', () => window.open('https://console.groq.com/keys', '_blank'));
+$('groq-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  const el = $('groq-line');
+  if ($('set-groq-key').value.trim()) {
+    try { await saveSettings(); } catch (err) { el.textContent = '✗ ' + err.message; el.className = 'test-line err'; return; }
+  } else if (!$('set-groq-key').placeholder.startsWith('Kayıtlı')) {
+    el.textContent = '✗ Önce anahtarı kutuya yapıştırın (console.groq.com/keys → Create API Key → kopyala).';
+    el.className = 'test-line err';
+    return;
+  }
   el.textContent = '⏳ Deneniyor…';
   el.className = 'test-line';
-  const j = await (await fetch('/api/cloud/test', JSON_POST)).json();
+  const j = await (await fetch('/api/groq/test', JSON_POST)).json();
   el.textContent = j.ok ? `✓ ${j.model} · ${j.sn} sn: "${j.text}"` : `✗ ${j.message || j.text}`;
   el.className = 'test-line ' + (j.ok ? 'ok' : 'err');
-  if (j.ok) speaker.announce(j.text);
+  if (j.ok) { speaker.announce(j.text); $('set-brain').value = 'bulut'; }
 }));
 $('cloud-get').addEventListener('click', () => window.open('https://aistudio.google.com/apikey', '_blank'));
 $('local-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
@@ -834,6 +866,10 @@ async function openSettings() {
     $('set-cloud-key').placeholder = st.cloudKeySet ? `Kayıtlı (${st.cloudKeyHint}). Değiştirmek için yenisini yapıştırın` : 'AIza...';
     $('cloud-line').textContent = st.cloudKeySet ? `Model: ${st.cloudModel || 'ilk soruda otomatik seçilecek'}` + (st.cloudErr ? ` · Son hata: ${st.cloudErr}` : '') : '';
     $('cloud-line').className = 'test-line' + (st.cloudErr ? ' err' : st.cloudKeySet ? ' ok' : '');
+    $('set-groq-key').value = '';
+    $('set-groq-key').placeholder = st.groqKeySet ? `Kayıtlı (${st.groqKeyHint}). Değiştirmek için yenisini yapıştırın` : 'gsk_...';
+    $('groq-line').textContent = st.groqKeySet ? `Model: ${st.groqModel || 'ilk soruda otomatik seçilecek'}` + (st.groqErr ? ` · Son hata: ${st.groqErr}` : '') : '';
+    $('groq-line').className = 'test-line' + (st.groqErr ? ' err' : st.groqKeySet ? ' ok' : '');
     const lm = $('set-local-model');
     lm.replaceChildren(...(st.localModels || []).map((m) => Object.assign(document.createElement('option'), { value: m.id, textContent: m.ad })));
     lm.value = st.localModel;
@@ -868,6 +904,7 @@ async function saveSettings() {
     model: setModel.value,
     brain: $('set-brain').value,
     cloudKey: $('set-cloud-key').value.trim() || undefined,
+    groqKey: $('set-groq-key').value.trim() || undefined,
     localModel: $('set-local-model').value || undefined,
     xiModel: setXiModel.value,
     web: setWeb.checked,
@@ -883,7 +920,12 @@ async function saveSettings() {
   if (body.xiKey) setXiKey.placeholder = `Kayıtlı (…${body.xiKey.slice(-4)})`;
   setClaudeKey.value = '';
   setXiKey.value = '';
-  if (body.cloudKey || /^AIza/.test(body.claudeKey || '') || /^AIza/.test(body.xiKey || '')) {
+  if (body.groqKey || /^gsk_/.test(body.claudeKey || '') || /^gsk_/.test(body.cloudKey || '')) {
+    $('set-groq-key').value = '';
+    $('set-groq-key').placeholder = 'Kayıtlı';
+    $('set-brain').value = 'bulut';
+  }
+  if (body.cloudKey && !/^gsk_/.test(body.cloudKey) || /^AIza/.test(body.claudeKey || '') || /^AIza/.test(body.xiKey || '')) {
     $('set-cloud-key').value = '';
     $('set-cloud-key').placeholder = 'Kayıtlı';
     if (!body.cloudKey) { $('set-brain').value = 'bulut'; setClaudeKey.placeholder = 'sk-ant-...'; setXiKey.placeholder = ''; }
@@ -1047,7 +1089,7 @@ if (IS_APP) {
     if (!h) return;
     const ls = await fetch('/api/local/status').then((r) => r.json()).catch(() => null);
     const localOk = ls && ls.modelReady;
-    if (h.brain === 'claude' ? !(h.keysConfigured && h.keysConfigured.claude) : h.brain === 'bulut' ? !h.cloudKey && !localOk : !localOk) openSettings();
+    if (h.brain === 'claude' ? !(h.keysConfigured && h.keysConfigured.claude) : h.brain === 'bulut' ? !h.cloudKey && !h.groqKey && !localOk : !localOk) openSettings();
   });
 }
 
@@ -1144,8 +1186,8 @@ function updateIndicators(health) {
     if (health.brain === 'claude') {
       setIndicator('ind-brain', health.keysConfigured && health.keysConfigured.claude, health.keysConfigured && health.keysConfigured.claude ? name : 'ANAHTAR YOK');
     } else {
-      setIndicator('ind-brain', health.brain !== 'bulut' || health.cloudKey,
-        health.brain === 'bulut' ? (health.cloudKey ? 'GEMİNİ' : 'ANAHTAR YOK') : health.brain === 'yerel' ? 'BEDAVA' : 'BEDAVA+CLAUDE');
+      setIndicator('ind-brain', health.brain !== 'bulut' || health.cloudKey || health.groqKey,
+        health.brain === 'bulut' ? (health.groqKey ? 'GROQ' : health.cloudKey ? 'GEMİNİ' : 'ANAHTAR YOK') : health.brain === 'yerel' ? 'BEDAVA' : 'BEDAVA+CLAUDE');
     }
   }
 }
