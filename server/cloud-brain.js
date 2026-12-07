@@ -20,8 +20,8 @@ function explain(status, t) {
   if (/API_KEY_INVALID|API key not valid|invalid api key/i.test(all)) return { kind: 'key', text: 'Google bu anahtarı tanımıyor. aistudio.google.com/apikey sayfasında "Copy" ile anahtarın tamamını (AIza ile başlar) kopyalayıp yeniden yapıştırın.' };
   if (/expired/i.test(all)) return { kind: 'key', text: 'Anahtarın süresi dolmuş. aistudio.google.com/apikey sayfasından yeni anahtar oluşturun.' };
   if (/SERVICE_DISABLED|has not been used|is disabled|Generative Language API/i.test(all)) return { kind: 'key', text: 'Bu anahtarın projesinde Gemini (Generative Language API) kapalı. Anahtarı Google Cloud yerine aistudio.google.com/apikey sayfasından "Create API key" ile oluşturun.' };
-  if (/location is not supported|not available in your country|region/i.test(all)) return { kind: 'key', text: 'Google, bağlandığınız konumdan Gemini\'ye izin vermiyor. VPN açıksa kapatın (ya da desteklenen bir ülkeye geçin).' };
-  if (/API_KEY_HTTP_REFERRER|API_KEY_IP|API_KEY_ANDROID|API_KEY_IOS|referer|restricted|blocked/i.test(all)) return { kind: 'key', text: 'Anahtarda kısıtlama var (web sitesi/IP/API). AI Studio\'da kısıtlamasız yeni bir anahtar oluşturun.' };
+  if (/location is not supported|not available in your country|unsupported (country|region)/i.test(all)) return { kind: 'key', text: 'Google, bağlandığınız konumdan Gemini\'ye izin vermiyor. VPN açıksa kapatın (ya da desteklenen bir ülkeye geçin).' };
+  if (/API_KEY_HTTP_REFERRER|API_KEY_IP|API_KEY_ANDROID|API_KEY_IOS|API_KEY_SERVICE_BLOCKED|referer restrictions|are blocked/i.test(all)) return { kind: 'key', text: 'Anahtarda kısıtlama var (web sitesi/IP/API). AI Studio\'da kısıtlamasız yeni bir anahtar oluşturun.' };
   if (/billing|FREE_TIER|limit: 0/i.test(all)) return { kind: 'quota', text: 'Bu modelin ücretsiz kullanımı bu hesapta kapalı ya da dolmuş. Biraz sonra yeniden deneyin.' };
   if (status === 401 || status === 403) return { kind: 'key', text: `Google anahtarı reddetti (HTTP ${status}): ${msg.slice(0, 160)}` };
   return null;
@@ -68,12 +68,25 @@ function toTools(tools) {
 }
 
 // Akışlı tek çağrı. Metni onText'e verir; { content, tool_calls } döndürür.
-async function chatOnce({ key, model, messages, tools, signal, onText, noReason = false }) {
+// Düşünme ayarı: hızlı cevap için en az düşünme. Model reddederse sırayla daha yükseği, sonra hiç gönderilmez.
+function effortsFor(model) {
+  const m = model.match(/gemini-(\d+(?:\.\d+)?)/);
+  const v = m ? parseFloat(m[1]) : 0;
+  if (v >= 3) return ['minimal', 'low', null]; // Gemini 3+: varsayılan "yüksek" düşünme çok yavaş
+  if (v >= 2.5 && !/pro/.test(model)) return ['none', null];
+  if (/pro/.test(model)) return ['low', null];
+  return [null];
+}
+
+const effortOk = new Map(); // model → kabul edilen düşünme ayarı sırası
+async function chatOnce({ key, model, messages, tools, signal, onText, effortIdx = effortOk.get(model) || 0 }) {
+  const efforts = effortsFor(model);
+  const noReason = efforts[effortIdx] == null;
   const body = { model, messages, stream: true, temperature: 0.8 };
   if (tools && tools.length) body.tools = tools;
   // Gemini 2.5: düşünmeyi kısa tut (hızlı cevap)
-  if (!noReason && /gemini-2\.5/.test(model) && !/pro/.test(model)) body.reasoning_effort = 'none';
-  // Takılan bağlantıyı bekleme: 12 sn'de cevap başlamazsa ya da akış 20 sn durursa bu deneme bırakılır.
+  if (!noReason) body.reasoning_effort = efforts[effortIdx];
+  // Takılan bağlantıyı bekleme: 30 sn'de cevap başlamazsa ya da akış 30 sn durursa bu deneme bırakılır.
   const ac = new AbortController();
   let stalled = false;
   let idle;
@@ -81,7 +94,7 @@ async function chatOnce({ key, model, messages, tools, signal, onText, noReason 
   const onAbort = () => ac.abort();
   if (signal) { if (signal.aborted) ac.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
   const slowErr = () => Object.assign(new CloudError(`Google'ın ${model} modeli cevap vermedi (zaman aşımı).`, 'net'), { timeout: true });
-  arm(12_000);
+  arm(30_000);
   try {
     return await doChat();
   } catch (err) {
@@ -102,13 +115,15 @@ async function chatOnce({ key, model, messages, tools, signal, onText, noReason 
   }
   if (!r.ok) {
     const t = await r.text().catch(() => '');
+    if (r.status === 400 && /reasoning|thinking|effort|budget/i.test(t) && body.reasoning_effort && effortIdx < efforts.length - 1) {
+      clearTimeout(idle);
+      effortOk.set(model, effortIdx + 1);
+      return chatOnce({ key, model, messages, tools, signal, onText, effortIdx: effortIdx + 1 }); // bu düşünme ayarı desteklenmiyor
+    }
     const ex = r.status === 429 ? null : explain(r.status, t);
     if (ex && ex.kind === 'key') throw new CloudError(ex.text, 'key');
     if (r.status === 429 || (ex && ex.kind === 'quota')) throw new CloudError(`Gemini ücretsiz sınırı doldu (${model}).`, 'quota');
     if (r.status === 404 || /not found|not supported/i.test(t)) throw new CloudError(`Gemini modeli (${model}) bulunamadı.`, 'model');
-    if (r.status === 400 && /reasoning/i.test(t) && body.reasoning_effort) {
-      return chatOnce({ key, model, messages, tools, signal, onText, noReason: true }); // bu model düşünme ayarını desteklemiyor
-    }
     if (r.status >= 500) throw new CloudError(`Google'ın ${model} modeli şu an yoğun (HTTP ${r.status}). Biraz sonra yeniden deneyin.`, 'net');
     throw new CloudError(`Gemini hatası (${r.status}): ${t.slice(0, 160)}`, 'other');
   }
@@ -116,9 +131,9 @@ async function chatOnce({ key, model, messages, tools, signal, onText, noReason 
   let buf = '';
   let content = '';
   const calls = [];
-  arm(20_000);
+  arm(30_000);
   for await (const chunk of r.body) {
-    arm(20_000);
+    arm(30_000);
     buf += dec.decode(chunk, { stream: true });
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
@@ -136,6 +151,7 @@ async function chatOnce({ key, model, messages, tools, signal, onText, noReason 
         const idx = Number.isInteger(tc.index) ? tc.index : calls.length;
         const c = calls[idx] || (calls[idx] = { id: tc.id || `call_${idx}_${Date.now()}`, type: 'function', function: { name: '', arguments: '' } });
         if (tc.id) c.id = tc.id;
+        if (tc.extra_content) c.extra_content = tc.extra_content; // Gemini 3 "thought_signature": geri gönderilmesi şart
         if (tc.function && tc.function.name) c.function.name += tc.function.name;
         if (tc.function && tc.function.arguments) c.function.arguments += typeof tc.function.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function.arguments);
       }

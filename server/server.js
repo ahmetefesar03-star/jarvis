@@ -188,6 +188,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       cloudKeySet: Boolean(cfg('cloudKey')),
       cloudKeyHint: hint('cloudKey'),
       cloudModel: cfg('cloudModel'),
+      cloudErr: lastCloudErr,
       web: cfg('web'),
       confirmAlways: cfg('confirmAlways'),
       homeCity: cfg('homeCity'),
@@ -972,6 +973,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
   let cloudDownUntil = 0;
   const trErr = (err) => (err && (err.name === 'TimeoutError' || /aborted due to timeout|operation was aborted/i.test(err.message)))
     ? 'Zaman aşımı: cevap çok uzun sürdü. İnterneti kontrol edip yeniden deneyin.' : String((err && err.message) || err);
+  let lastCloudErr = ''; // ayarlarda gösterilir: kullanıcı neyin ters gittiğini görsün
   let cloudList = null; // anahtarla kullanılabilen modeller (önbellek)
   async function cloudModel(refresh) {
     if (cfg('cloudModel') && !refresh) return cfg('cloudModel');
@@ -998,11 +1000,14 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
         try {
           const msg = await cloud.chatOnce({ ...opts, key: cfg('cloudKey'), model });
           if (model !== cfg('cloudModel')) store.set({ cloudModel: model });
+          lastCloudErr = '';
           msg.model = model;
           return msg;
         } catch (err) {
           if (!(err instanceof cloud.CloudError) || err.kind === 'key' || err.kind === 'other' && !/400/.test(err.message)) throw err;
           lastErr = err;
+          lastCloudErr = `${model}: ${err.message}`;
+          console.error('Gemini denemesi başarısız:', lastCloudErr);
           if (err.kind === 'net' && !err.timeout && attempt === 0) { await new Promise((r) => setTimeout(r, 700)); continue; }
           if (err.timeout) { timeouts++; if (opts.onSlow && timeouts < 2) opts.onSlow(model); }
           break; // sonraki model
@@ -1470,6 +1475,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       cloudDownUntil = 0;
       res.json({ ok: Boolean(text.trim()), model, sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.replace(/\[\[[\s\S]*?\]\]/g, '').trim().slice(0, 200) || '(boş cevap)' });
     } catch (err) {
+      lastCloudErr = trErr(err);
       res.json({ ok: false, message: trErr(err) });
     }
   });

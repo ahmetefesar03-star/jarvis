@@ -832,7 +832,8 @@ async function openSettings() {
     $('set-brain').value = st.brain || 'karma';
     $('set-cloud-key').value = '';
     $('set-cloud-key').placeholder = st.cloudKeySet ? `Kayıtlı (${st.cloudKeyHint}). Değiştirmek için yenisini yapıştırın` : 'AIza...';
-    $('cloud-line').textContent = st.cloudKeySet ? `Model: ${st.cloudModel || 'ilk soruda otomatik seçilecek'}` : '';
+    $('cloud-line').textContent = st.cloudKeySet ? `Model: ${st.cloudModel || 'ilk soruda otomatik seçilecek'}` + (st.cloudErr ? ` · Son hata: ${st.cloudErr}` : '') : '';
+    $('cloud-line').className = 'test-line' + (st.cloudErr ? ' err' : st.cloudKeySet ? ' ok' : '');
     const lm = $('set-local-model');
     lm.replaceChildren(...(st.localModels || []).map((m) => Object.assign(document.createElement('option'), { value: m.id, textContent: m.ad })));
     lm.value = st.localModel;
