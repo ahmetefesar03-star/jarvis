@@ -1,9 +1,11 @@
 'use strict';
 
 // Bedava bulut beyni: Google Gemini (aistudio.google.com'dan ücretsiz anahtar, kart gerekmez).
-// OpenAI uyumlu uç nokta kullanılır. Günlük ücretsiz sınır dolarsa Jarvis bilgisayardaki beyne geçer.
+// Önce Google'ın kendi (yerel) API'si kullanılır: her anahtar biçimini kabul eder, Gemini 3 ile tam uyumludur.
+// O olmazsa OpenAI uyumlu uç noktası denenir. Günlük ücretsiz sınır dolarsa Jarvis bilgisayardaki beyne geçer.
 
 const BASE = (process.env.JARVIS_TEST_GEMINI_URL || 'https://generativelanguage.googleapis.com/v1beta/openai').replace(/\/+$/, '');
+const NATIVE = (process.env.JARVIS_TEST_GEMINI_NATIVE_URL || BASE.replace(/\/openai$/, '')).replace(/\/+$/, '');
 const DEFAULT_MODEL = 'gemini-2.5-flash';
 // Biri yoğunsa sırayla denenecek ücretsiz modeller (her birinin ayrı sınırı var)
 const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash-lite'];
@@ -17,7 +19,7 @@ function explain(status, t) {
   let msg = '', reason = '';
   try { const j = JSON.parse(t); const e = Array.isArray(j) ? j[0].error : j.error; msg = e.message || ''; reason = JSON.stringify(e.details || '') + ' ' + (e.status || ''); } catch { msg = t; }
   const all = msg + ' ' + reason;
-  if (/API_KEY_INVALID|API key not valid|invalid api key/i.test(all)) return { kind: 'key', text: 'Google bu anahtarı tanımıyor. aistudio.google.com/apikey sayfasında "Copy" ile anahtarın tamamını (AIza ile başlar) kopyalayıp yeniden yapıştırın.' };
+  if (/API_KEY_INVALID|API key not valid|invalid api key|pass a valid API key|ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(all)) return { kind: 'key', text: 'Google bu anahtarı kabul etmiyor. aistudio.google.com/apikey sayfasında "Create API key" ile yeni anahtar oluşturup "Copy" ile tamamını kopyalayın.' };
   if (/expired/i.test(all)) return { kind: 'key', text: 'Anahtarın süresi dolmuş. aistudio.google.com/apikey sayfasından yeni anahtar oluşturun.' };
   if (/SERVICE_DISABLED|has not been used|is disabled|Generative Language API/i.test(all)) return { kind: 'key', text: 'Bu anahtarın projesinde Gemini (Generative Language API) kapalı. Anahtarı Google Cloud yerine aistudio.google.com/apikey sayfasından "Create API key" ile oluşturun.' };
   if (/location is not supported|not available in your country|unsupported (country|region)/i.test(all)) return { kind: 'key', text: 'Google, bağlandığınız konumdan Gemini\'ye izin vermiyor. VPN açıksa kapatın (ya da desteklenen bir ülkeye geçin).' };
@@ -27,15 +29,15 @@ function explain(status, t) {
   return null;
 }
 
-function headers(key) {
-  return { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
-}
+const compatHeaders = (key) => ({ Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' });
+const nativeHeaders = (key) => ({ 'x-goog-api-key': key, 'Content-Type': 'application/json' });
 
-// Anahtarla kullanılabilen modeller; en iyi "flash" modeli önce.
-async function listModels(key) {
+let preferred = 'native'; // çalışan yöntem hatırlanır
+
+async function fetchList(url, hdrs) {
   let r;
   try {
-    r = await fetch(`${BASE}/models`, { headers: headers(key), signal: AbortSignal.timeout(15_000) });
+    r = await fetch(url, { headers: hdrs, signal: AbortSignal.timeout(15_000) });
   } catch {
     throw new CloudError('Google\'a ulaşılamadı. İnternet bağlantısını kontrol edin.', 'net');
   }
@@ -45,8 +47,23 @@ async function listModels(key) {
     if (ex) throw new CloudError(ex.text, ex.kind);
     throw new CloudError(`Gemini model listesi alınamadı (HTTP ${r.status}): ${t.slice(0, 160)}`, 'other');
   }
-  const j = await r.json();
-  const ids = (j.data || []).map((m) => String(m.id || '').replace(/^models\//, ''))
+  return r.json();
+}
+
+// Anahtarla kullanılabilen modeller; en iyi "flash" modeli önce.
+async function listModels(key) {
+  let ids;
+  try {
+    const j = await fetchList(`${NATIVE}/models?pageSize=200`, nativeHeaders(key));
+    ids = (j.models || []).filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent')).map((m) => m.name);
+  } catch (err) {
+    if (err.kind === 'net') throw err;
+    try {
+      const j = await fetchList(`${BASE}/models`, compatHeaders(key));
+      ids = (j.data || []).map((m) => m.id);
+    } catch { throw err; }
+  }
+  ids = ids.map((id) => String(id || '').replace(/^models\//, ''))
     .filter((id) => /^gemini-/.test(id) && !/(image|tts|audio|live|embed|vision|thinking-exp|learnlm|robotics|computer)/i.test(id));
   const ver = (id) => { const m = id.match(/gemini-(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
   const score = (id) => ver(id) * 10 + (/flash/.test(id) && !/lite/.test(id) ? 3 : /pro/.test(id) ? 2 : /lite/.test(id) ? 1 : 0)
@@ -67,73 +84,64 @@ function toTools(tools) {
   });
 }
 
-// Akışlı tek çağrı. Metni onText'e verir; { content, tool_calls } döndürür.
-// Düşünme ayarı: hızlı cevap için en az düşünme. Model reddederse sırayla daha yükseği, sonra hiç gönderilmez.
-function effortsFor(model) {
-  const m = model.match(/gemini-(\d+(?:\.\d+)?)/);
-  const v = m ? parseFloat(m[1]) : 0;
+const verOf = (model) => { const m = model.match(/gemini-(\d+(?:\.\d+)?)/); return m ? parseFloat(m[1]) : 0; };
+
+// Düşünme ayarı: hızlı cevap için en az düşünme. Model reddederse sırayla bir sonraki, en sonda hiç gönderilmez.
+function effortsFor(model, api) {
+  const v = verOf(model);
+  if (api === 'native') {
+    if (v >= 3) return [{ thinkingLevel: 'minimal' }, { thinkingLevel: 'low' }, null];
+    if (v >= 2.5 && !/pro/.test(model)) return [{ thinkingBudget: 0 }, null];
+    if (/pro/.test(model)) return [{ thinkingBudget: 128 }, null];
+    return [null];
+  }
   if (v >= 3) return ['minimal', 'low', null]; // Gemini 3+: varsayılan "yüksek" düşünme çok yavaş
   if (v >= 2.5 && !/pro/.test(model)) return ['none', null];
   if (/pro/.test(model)) return ['low', null];
   return [null];
 }
+const effortOk = new Map(); // api:model → kabul edilen düşünme ayarı sırası
 
-const effortOk = new Map(); // model → kabul edilen düşünme ayarı sırası
-async function chatOnce({ key, model, messages, tools, signal, onText, effortIdx = effortOk.get(model) || 0 }) {
-  const efforts = effortsFor(model);
-  const noReason = efforts[effortIdx] == null;
-  const body = { model, messages, stream: true, temperature: 0.8 };
-  if (tools && tools.length) body.tools = tools;
-  // Gemini 2.5: düşünmeyi kısa tut (hızlı cevap)
-  if (!noReason) body.reasoning_effort = efforts[effortIdx];
-  // Takılan bağlantıyı bekleme: 30 sn'de cevap başlamazsa ya da akış 30 sn durursa bu deneme bırakılır.
+// Takılan bağlantıyı bekleme: 30 sn'de cevap başlamazsa ya da akış 30 sn durursa deneme bırakılır.
+async function guarded(model, signal, run) {
   const ac = new AbortController();
   let stalled = false;
   let idle;
-  const arm = (ms) => { clearTimeout(idle); idle = setTimeout(() => { stalled = true; ac.abort(); }, ms); };
+  const arm = (ms = 30_000) => { clearTimeout(idle); idle = setTimeout(() => { stalled = true; ac.abort(); }, ms); };
   const onAbort = () => ac.abort();
   if (signal) { if (signal.aborted) ac.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
-  const slowErr = () => Object.assign(new CloudError(`Google'ın ${model} modeli cevap vermedi (zaman aşımı).`, 'net'), { timeout: true });
-  arm(30_000);
+  arm();
   try {
-    return await doChat();
+    return await run(ac.signal, arm);
   } catch (err) {
-    if (stalled && !(signal && signal.aborted)) throw slowErr();
+    if (stalled && !(signal && signal.aborted)) throw Object.assign(new CloudError(`Google'ın ${model} modeli cevap vermedi (zaman aşımı).`, 'net'), { timeout: true });
+    if (!(err instanceof CloudError) && !(signal && signal.aborted)) throw new CloudError('Google\'a ulaşılamadı. İnternet bağlantısını kontrol edin.', 'net');
     throw err;
   } finally {
     clearTimeout(idle);
     if (signal) signal.removeEventListener('abort', onAbort);
   }
+}
 
-  async function doChat() {
-  let r;
-  try {
-    r = await fetch(`${BASE}/chat/completions`, { method: 'POST', headers: headers(key), body: JSON.stringify(body), signal: ac.signal });
-  } catch (err) {
-    if (stalled || (signal && signal.aborted)) throw err;
-    throw new CloudError('Google\'a ulaşılamadı. İnternet bağlantısını kontrol edin.', 'net');
-  }
-  if (!r.ok) {
-    const t = await r.text().catch(() => '');
-    if (r.status === 400 && /reasoning|thinking|effort|budget/i.test(t) && body.reasoning_effort && effortIdx < efforts.length - 1) {
-      clearTimeout(idle);
-      effortOk.set(model, effortIdx + 1);
-      return chatOnce({ key, model, messages, tools, signal, onText, effortIdx: effortIdx + 1 }); // bu düşünme ayarı desteklenmiyor
-    }
-    const ex = r.status === 429 ? null : explain(r.status, t);
-    if (ex && ex.kind === 'key') throw new CloudError(ex.text, 'key');
-    if (r.status === 429 || (ex && ex.kind === 'quota')) throw new CloudError(`Gemini ücretsiz sınırı doldu (${model}).`, 'quota');
-    if (r.status === 404 || /not found|not supported/i.test(t)) throw new CloudError(`Gemini modeli (${model}) bulunamadı.`, 'model');
-    if (r.status >= 500) throw new CloudError(`Google'ın ${model} modeli şu an yoğun (HTTP ${r.status}). Biraz sonra yeniden deneyin.`, 'net');
-    throw new CloudError(`Gemini hatası (${r.status}): ${t.slice(0, 160)}`, 'other');
-  }
+// Hata cevabını sınıflandırır. 'effort' dönerse düşünme ayarı değiştirilip yeniden denenir.
+async function classify(r, model, hasEffort) {
+  const t = await r.text().catch(() => '');
+  if (r.status === 400 && hasEffort && /reasoning|thinking|effort|budget|level/i.test(t)) return 'effort';
+  const ex = r.status === 429 ? null : explain(r.status, t);
+  if (ex && ex.kind === 'key') throw new CloudError(ex.text, 'key');
+  if (r.status === 429 || (ex && ex.kind === 'quota')) throw new CloudError(`Gemini ücretsiz sınırı doldu (${model}).`, 'quota');
+  if (r.status === 404 || /not found|is not supported for/i.test(t)) throw new CloudError(`Gemini modeli (${model}) bulunamadı.`, 'model');
+  if (r.status >= 500) throw new CloudError(`Google'ın ${model} modeli şu an yoğun (HTTP ${r.status}). Biraz sonra yeniden deneyin.`, 'net');
+  let msg = t;
+  try { const j = JSON.parse(t); msg = (Array.isArray(j) ? j[0].error : j.error).message || t; } catch { /* düz metin */ }
+  throw new CloudError(`Gemini hatası (${r.status}): ${String(msg).slice(0, 200)}`, 'other');
+}
+
+async function* sseData(body, arm) {
   const dec = new TextDecoder();
   let buf = '';
-  let content = '';
-  const calls = [];
-  arm(30_000);
-  for await (const chunk of r.body) {
-    arm(30_000);
+  for await (const chunk of body) {
+    arm();
     buf += dec.decode(chunk, { stream: true });
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
@@ -142,24 +150,156 @@ async function chatOnce({ key, model, messages, tools, signal, onText, effortIdx
       if (!line.startsWith('data:')) continue;
       const data = line.slice(5).trim();
       if (data === '[DONE]') continue;
-      let j;
-      try { j = JSON.parse(data); } catch { continue; }
-      const d = j.choices && j.choices[0] && j.choices[0].delta;
-      if (!d) continue;
-      if (d.content) { content += d.content; onText(d.content); }
-      for (const tc of d.tool_calls || []) {
-        const idx = Number.isInteger(tc.index) ? tc.index : calls.length;
-        const c = calls[idx] || (calls[idx] = { id: tc.id || `call_${idx}_${Date.now()}`, type: 'function', function: { name: '', arguments: '' } });
-        if (tc.id) c.id = tc.id;
-        if (tc.extra_content) c.extra_content = tc.extra_content; // Gemini 3 "thought_signature": geri gönderilmesi şart
-        if (tc.function && tc.function.name) c.function.name += tc.function.name;
-        if (tc.function && tc.function.arguments) c.function.arguments += typeof tc.function.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function.arguments);
-      }
+      try { yield JSON.parse(data); } catch { /* yarım satır */ }
     }
-  }
-  const tool_calls = calls.filter(Boolean).filter((c) => c.function.name);
-  return { role: 'assistant', content, tool_calls: tool_calls.length ? tool_calls : undefined };
   }
 }
 
-module.exports = { explain, BASE, DEFAULT_MODEL, FALLBACK_MODELS, CloudError, listModels, pickBest, toTools, chatOnce };
+// ---------- OpenAI uyumlu uç nokta ----------
+async function compatChat({ key, model, messages, tools, signal, onText }) {
+  const k = 'compat:' + model;
+  const efforts = effortsFor(model, 'compat');
+  for (let idx = effortOk.get(k) || 0; ; idx++) {
+    const body = { model, messages, stream: true, temperature: 0.8 };
+    if (tools && tools.length) body.tools = tools;
+    if (efforts[idx] != null) body.reasoning_effort = efforts[idx];
+    const out = await guarded(model, signal, async (sig, arm) => {
+      const r = await fetch(`${BASE}/chat/completions`, { method: 'POST', headers: compatHeaders(key), body: JSON.stringify(body), signal: sig });
+      if (!r.ok) {
+        if ((await classify(r, model, body.reasoning_effort && idx < efforts.length - 1)) === 'effort') return null;
+      }
+      let content = '';
+      const calls = [];
+      arm();
+      for await (const j of sseData(r.body, arm)) {
+        const d = j.choices && j.choices[0] && j.choices[0].delta;
+        if (!d) continue;
+        if (d.content) { content += d.content; onText(d.content); }
+        for (const tc of d.tool_calls || []) {
+          const i = Number.isInteger(tc.index) ? tc.index : calls.length;
+          const c = calls[i] || (calls[i] = { id: tc.id || `call_${i}_${Date.now()}`, type: 'function', function: { name: '', arguments: '' } });
+          if (tc.id) c.id = tc.id;
+          if (tc.extra_content) c.extra_content = tc.extra_content; // Gemini 3 "thought_signature": geri gönderilmesi şart
+          if (tc.function && tc.function.name) c.function.name += tc.function.name;
+          if (tc.function && tc.function.arguments) c.function.arguments += typeof tc.function.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function.arguments);
+        }
+      }
+      const tool_calls = calls.filter(Boolean).filter((c) => c.function.name);
+      return { role: 'assistant', content, tool_calls: tool_calls.length ? tool_calls : undefined };
+    });
+    if (out) return out;
+    effortOk.set(k, idx + 1);
+  }
+}
+
+// ---------- Google'ın kendi API'si ----------
+const DROP = new Set(['additionalProperties', '$schema', 'default', 'examples', 'title', 'const']);
+function cleanSchema(s) {
+  if (Array.isArray(s)) return s.map(cleanSchema);
+  if (!s || typeof s !== 'object') return s;
+  const o = {};
+  for (const [k, v] of Object.entries(s)) if (!DROP.has(k)) o[k] = cleanSchema(v);
+  return o;
+}
+
+function toNative(messages, tools) {
+  let systemInstruction;
+  const contents = [];
+  const push = (role, parts) => {
+    if (!parts.length) return;
+    const last = contents[contents.length - 1];
+    if (last && last.role === role) last.parts.push(...parts); else contents.push({ role, parts });
+  };
+  for (const m of messages) {
+    if (m.role === 'system') { systemInstruction = { parts: [{ text: String(m.content || '') }] }; continue; }
+    if (m.role === 'user') {
+      const parts = [];
+      if (Array.isArray(m.content)) {
+        for (const c of m.content) {
+          if (c.type === 'text' && c.text) parts.push({ text: c.text });
+          else if (c.type === 'image_url') {
+            const mm = String(c.image_url && c.image_url.url || '').match(/^data:([^;]+);base64,(.+)$/);
+            if (mm) parts.push({ inlineData: { mimeType: mm[1], data: mm[2] } });
+          }
+        }
+      } else if (m.content) parts.push({ text: String(m.content) });
+      push('user', parts);
+    } else if (m.role === 'assistant') {
+      const parts = [];
+      if (m.content) parts.push({ text: String(m.content) });
+      for (const tc of m.tool_calls || []) {
+        let args = {};
+        try { args = JSON.parse(tc.function.arguments || '{}'); } catch { /* boş */ }
+        const sig = tc.extra_content && tc.extra_content.google && tc.extra_content.google.thought_signature;
+        // İmzası olmayan eski araç çağrıları için Google'ın belgelediği geçiş değeri
+        parts.push({ functionCall: { name: tc.function.name, args }, thoughtSignature: sig || 'skip_thought_signature_validator' });
+      }
+      push('model', parts);
+    } else if (m.role === 'tool') {
+      push('user', [{ functionResponse: { name: m.name || 'arac', response: { result: String(m.content || '') } } }]);
+    }
+  }
+  const body = { contents };
+  if (systemInstruction) body.systemInstruction = systemInstruction;
+  if (tools && tools.length) {
+    body.tools = [{ functionDeclarations: tools.map((t) => ({ name: t.function.name, description: t.function.description, parameters: cleanSchema(t.function.parameters) })) }];
+  }
+  return body;
+}
+
+async function nativeChat({ key, model, messages, tools, signal, onText }) {
+  const k = 'native:' + model;
+  const efforts = effortsFor(model, 'native');
+  const base = toNative(messages, tools);
+  for (let idx = effortOk.get(k) || 0; ; idx++) {
+    const body = { ...base, generationConfig: { temperature: 0.8 } };
+    if (efforts[idx] != null) body.generationConfig.thinkingConfig = efforts[idx];
+    const out = await guarded(model, signal, async (sig, arm) => {
+      const r = await fetch(`${NATIVE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, { method: 'POST', headers: nativeHeaders(key), body: JSON.stringify(body), signal: sig });
+      if (!r.ok) {
+        if ((await classify(r, model, efforts[idx] != null && idx < efforts.length - 1)) === 'effort') return null;
+      }
+      let content = '';
+      const calls = [];
+      let blocked = '';
+      arm();
+      for await (const j of sseData(r.body, arm)) {
+        if (j.promptFeedback && j.promptFeedback.blockReason) blocked = j.promptFeedback.blockReason;
+        const cand = j.candidates && j.candidates[0];
+        for (const p of (cand && cand.content && cand.content.parts) || []) {
+          if (p.thought) continue; // düşünce özetleri okunmaz
+          if (p.text) { content += p.text; onText(p.text); }
+          if (p.functionCall) {
+            const c = { id: `call_${calls.length}_${Date.now()}`, type: 'function', function: { name: p.functionCall.name, arguments: JSON.stringify(p.functionCall.args || {}) } };
+            if (p.thoughtSignature) c.extra_content = { google: { thought_signature: p.thoughtSignature } };
+            calls.push(c);
+          }
+        }
+      }
+      if (!content && !calls.length && blocked) throw new CloudError(`Google bu isteği engelledi (${blocked}).`, 'other');
+      return { role: 'assistant', content, tool_calls: calls.length ? calls : undefined };
+    });
+    if (out) return out;
+    effortOk.set(k, idx + 1);
+  }
+}
+
+// Akışlı tek çağrı. Metni onText'e verir; { content, tool_calls } döndürür.
+// Bir yöntem anahtar/biçim hatası verirse diğeri denenir; çalışan hatırlanır.
+async function chatOnce(opts) {
+  const order = preferred === 'native' ? [nativeChat, compatChat] : [compatChat, nativeChat];
+  let firstErr;
+  for (const fn of order) {
+    try {
+      const out = await fn(opts);
+      preferred = fn === nativeChat ? 'native' : 'compat';
+      return out;
+    } catch (err) {
+      if (!(err instanceof CloudError) || err.kind === 'quota' || err.kind === 'net') throw err;
+      if (!firstErr) firstErr = err;
+    }
+  }
+  throw firstErr;
+}
+
+module.exports = { explain, BASE, NATIVE, DEFAULT_MODEL, FALLBACK_MODELS, CloudError, listModels, pickBest, toTools, toNative, chatOnce };
