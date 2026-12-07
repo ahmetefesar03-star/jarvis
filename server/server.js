@@ -17,6 +17,7 @@ const data = require('./data-tools');
 const local = require('./local-brain');
 const cloud = require('./cloud-brain');
 const groq = require('./groq-brain');
+const freeTts = require('./free-tts');
 const phone = require('./phone');
 const QRCode = require('qrcode');
 const input = require('./input-helper');
@@ -155,7 +156,10 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     return client;
   }
 
-  const ttsReady = () => Boolean(cfg('xiKey') && cfg('xiVoiceId'));
+  const xiReady = () => Boolean(cfg('xiKey') && cfg('xiVoiceId'));
+  const ttsReady = () => true; // ElevenLabs yoksa ya da kotası bittiyse ücretsiz ses kullanılır
+  let xiDownUntil = 0; // ElevenLabs kalıcı hata verdiyse bir süre hiç denenmez (bekleme olmasın)
+  let lastXiErr = '';
 
   app.get('/api/health', (req, res) => {
     res.json({
@@ -168,7 +172,9 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       groqKey: Boolean(cfg('groqKey')),
       web: cfg('web'),
       tts: ttsReady(),
-      stt: Boolean(cfg('xiKey')),
+      stt: Boolean(cfg('xiKey') || cfg('groqKey')),
+      ttsEngine: xiReady() && Date.now() > xiDownUntil && cfg('ttsEngine') !== 'free' ? 'elevenlabs' : 'ucretsiz',
+      xiErr: lastXiErr,
       lastPhone,
       confirmAlways: cfg('confirmAlways'),
     });
@@ -191,6 +197,9 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       cloudKeyHint: hint('cloudKey'),
       cloudModel: cfg('cloudModel'),
       cloudErr: lastCloudErr,
+      ttsEngine: cfg('ttsEngine'),
+      freeVoice: cfg('freeVoice'),
+      xiErr: lastXiErr,
       groqKeySet: Boolean(cfg('groqKey')),
       groqKeyHint: hint('groqKey'),
       groqModel: cfg('groqModel'),
@@ -251,6 +260,8 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     if (typeof b.localModel === 'string' && LOCAL_IDS.has(b.localModel)) { out.localModel = b.localModel; local.warm(b.localModel); }
     if (typeof b.xiVoiceId === 'string') out.xiVoiceId = b.xiVoiceId.trim().slice(0, 100);
     if (typeof b.xiVoiceName === 'string') out.xiVoiceName = b.xiVoiceName.trim().slice(0, 100);
+    if (b.ttsEngine === 'auto' || b.ttsEngine === 'free') out.ttsEngine = b.ttsEngine;
+    if (typeof b.freeVoice === 'string' && freeTts.VOICES.some((v) => v.id === b.freeVoice)) out.freeVoice = b.freeVoice;
     if (typeof b.web === 'boolean') out.web = b.web;
     if (typeof b.confirmAlways === 'boolean') out.confirmAlways = b.confirmAlways;
     if (typeof b.homeCity === 'string' && b.homeCity.trim()) out.homeCity = b.homeCity.trim().slice(0, 60);
@@ -542,9 +553,10 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       code = String((j.detail && (j.detail.status || j.detail.code)) || j.status || '');
     } catch { /* düz metin */ }
     const t = `${code} ${bodyText}`.toLowerCase();
+    if (/quota_exceeded|character_limit|insufficient_credits|exceeds your quota|credits/.test(t)) return { kind: 'quota', message: 'ElevenLabs aylık karakter kotanız bitti.' };
+    if (/detected_unusual_activity|unusual activity|free tier usage disabled/.test(t)) return { kind: 'quota', message: 'ElevenLabs ücretsiz kullanımı bu bağlantıdan kapattı (VPN/proxy algıladı).' };
     if (status === 401 && !/missing_permissions/.test(t)) return { kind: 'key', message: 'ElevenLabs anahtarı geçersiz.' };
     if (/missing_permissions|permission/.test(t)) return { kind: 'perm', message: 'ElevenLabs anahtarında gerekli izin yok. Anahtarı oluştururken Text to Speech, Speech to Text ve Voices izinlerini açın.' };
-    if (/quota_exceeded|character_limit|insufficient_credits|exceeds your quota/.test(t)) return { kind: 'quota', message: 'ElevenLabs aylık karakter kotanız bitti.' };
     if (status === 402 || /paid_plan|payment_required|upgrade/.test(t)) return { kind: 'paid', message: 'Seçili ses ücretsiz planda kullanılamıyor.' };
     if (status === 429 || /too_many_concurrent|rate_limit/.test(t)) return { kind: 'busy', message: 'ElevenLabs aynı anda çok istek aldı.' };
     if (status >= 500 || /system_busy/.test(t)) return { kind: 'busy', message: 'ElevenLabs şu an yoğun.' };
@@ -734,13 +746,41 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     }
   });
 
+  // Ücretsiz ses (Edge sinir ağı sesi → Google); önbelleğe alınır.
+  async function freeTtsReply(res, text) {
+    const voice = cfg('freeVoice');
+    const cacheFile = cacheDir ? path.join(cacheDir, crypto.createHash('sha256').update(`free|${voice}|${text}`).digest('hex') + '.mp3') : null;
+    if (cacheFile && fs.existsSync(cacheFile)) {
+      res.status(200).set({ 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-TTS-Engine': 'cache' });
+      return fs.createReadStream(cacheFile).pipe(res);
+    }
+    try {
+      const { audio, engine } = await freeTts.speak(text, { voice });
+      if (cacheFile && audio.length > 0) fs.promises.writeFile(cacheFile, audio).then(() => trimCache()).catch(() => {});
+      res.status(200).set({ 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-TTS-Engine': engine });
+      res.end(audio);
+    } catch (err) {
+      if (!res.headersSent) res.status(502).json({ error: 'tts_free', kind: 'other', message: 'Ücretsiz ses alınamadı: ' + (err && err.message) });
+    }
+  }
+
+  app.post('/api/tts/free-test', (req, res) => freeTtsReply(res, 'Merhaba efendim, ben Jarvis. Sesim artık ücretsiz ve her zaman hazır.'));
+
   app.post('/api/tts', async (req, res) => {
     const key = cfg('xiKey');
     const b = req.body || {};
     const voice = typeof b.voiceId === 'string' && b.voiceId.trim() ? b.voiceId.trim() : cfg('xiVoiceId');
-    if (!key || !voice) return res.status(503).json({ error: 'no_tts', message: 'ElevenLabs sesi ayarlı değil.' });
     const text = typeof b.text === 'string' ? b.text.trim() : '';
     if (!text || text.length > 1000) return res.status(400).json({ error: 'bad_request', message: 'Geçersiz metin.' });
+    if (!key || !voice || cfg('ttsEngine') === 'free' || (Date.now() < xiDownUntil && !b.voiceId)) return freeTtsReply(res, text);
+    // ElevenLabs kalıcı hata verirse ücretsiz sese geç (kota bitti, anahtar geçersiz…)
+    const xiFail = (prob) => {
+      if (b.voiceId) return res.status(502).json({ error: 'tts_upstream', kind: prob.kind, message: prob.message }); // ses önizlemesi
+      xiDownUntil = Date.now() + (prob.kind === 'quota' || prob.kind === 'key' || prob.kind === 'perm' ? 6 * 3600_000 : 60_000);
+      lastXiErr = prob.message;
+      console.error('ElevenLabs kullanılamıyor, ücretsiz sese geçildi:', prob.message);
+      return freeTtsReply(res, text);
+    };
 
     const model = cfg('xiModel');
     // Önbellek: aynı ses + model + metin bir kez üretilir, sonra diskten çalınır (kredi harcamaz).
@@ -778,7 +818,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
         } else if ((prob.kind === 'paid' || prob.kind === 'voice') && !switched && !b.voiceId) {
           // Bu ses kullanılamıyor: hazır seslerden birine kalıcı olarak geç.
           const pv = await premadeVoice();
-          if (!pv) return res.status(502).json({ error: 'tts_upstream', kind: prob.kind, message: prob.message });
+          if (!pv) return xiFail(prob);
           store.set({ xiVoiceId: pv.voice_id, xiVoiceName: String(pv.name || 'Hazır ses') });
           console.log(`ElevenLabs: ses "${pv.name}" hazır sesine geçirildi.`);
           switched = true;
@@ -789,12 +829,12 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
             signal: ac.signal,
           });
         } else {
-          return res.status(502).json({ error: 'tts_upstream', kind: prob.kind, message: prob.message });
+          return xiFail(prob);
         }
       }
       if (!r.ok) {
         const prob = xiProblem(r.status, await r.text().catch(() => ''));
-        return res.status(502).json({ error: 'tts_upstream', kind: prob.kind, message: prob.message });
+        return xiFail(prob);
       }
       const audio = Buffer.from(await r.arrayBuffer());
       if (cacheFile && audio.length > 0) {
@@ -805,7 +845,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     } catch (err) {
       if (ac.signal.aborted) return;
       console.error('ElevenLabs bağlantı hatası:', err && err.message);
-      if (!res.headersSent) res.status(504).json({ error: 'tts_conn', message: "ElevenLabs'e bağlanılamadı." });
+      if (!res.headersSent) return xiFail({ kind: 'net', message: "ElevenLabs'e bağlanılamadı." });
     }
   });
 
@@ -826,11 +866,35 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
   }
 
   // Konuşma tanıma: kaydedilen ses ElevenLabs'e gönderilir, metin döner.
+  let groqSttDownUntil = 0;
+  async function groqStt(buf, type) {
+    const fd = new FormData();
+    fd.append('model', 'whisper-large-v3-turbo');
+    fd.append('language', 'tr');
+    fd.append('response_format', 'json');
+    fd.append('temperature', '0');
+    fd.append('file', new Blob([buf], { type }), type.includes('ogg') ? 'ses.ogg' : type.includes('wav') ? 'ses.wav' : 'ses.webm');
+    const r = await fetch(`${groq.BASE}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${cfg('groqKey')}` }, body: fd, signal: AbortSignal.timeout(20_000) });
+    if (!r.ok) throw Object.assign(new Error(`Groq konuşma tanıma hatası (${r.status}): ${(await r.text().catch(() => '')).slice(0, 160)}`), { status: r.status });
+    const j = await r.json();
+    return typeof j.text === 'string' ? j.text.trim() : '';
+  }
+
   app.post('/api/stt', express.raw({ type: 'audio/*', limit: '15mb' }), async (req, res) => {
     const key = cfg('xiKey');
-    if (!key) return res.status(503).json({ message: 'Konuşarak kullanmak için Ayarlar\'dan ElevenLabs anahtarı girin.' });
+    if (!key && !cfg('groqKey')) return res.status(503).json({ message: 'Konuşarak kullanmak için AYARLAR → Beyin bölümünden Groq anahtarı girin (ücretsiz).' });
     if (!Buffer.isBuffer(req.body) || req.body.length < 1000) return res.json({ text: '' });
     const type = String(req.headers['content-type'] || 'audio/webm').split(';')[0];
+    // Önce Groq Whisper (ücretsiz, çok hızlı); olmazsa ElevenLabs
+    if (cfg('groqKey') && Date.now() > groqSttDownUntil) {
+      try {
+        return res.json({ text: await groqStt(req.body, type) });
+      } catch (err) {
+        console.error(err.message);
+        groqSttDownUntil = Date.now() + (err.status === 401 ? 600_000 : 30_000);
+        if (!key) return res.status(502).json({ message: 'Konuşma tanıma şu an çalışmadı, bir daha söyler misiniz?' });
+      }
+    }
     const send = async (withLang) => {
       const fd = new FormData();
       fd.append('model_id', cfg('sttModel'));
@@ -1088,6 +1152,45 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     throw lastErr;
   }
 
+  // Beyinleri birlikte çalıştırır: soru hepsine aynı anda gider, ilk cevap vermeye başlayan konuşur,
+  // diğerleri hemen durdurulur. Biri hata verirse diğeri devam eder (bekleme olmaz).
+  function raceCall(req, entries) {
+    return new Promise((resolve, reject) => {
+      let winner = -1;
+      let settled = 0;
+      const errs = [];
+      const ctrls = entries.map(() => new AbortController());
+      const claim = (i) => {
+        if (winner >= 0) return;
+        winner = i;
+        ctrls.forEach((c, k) => { if (k !== i) c.abort(); });
+      };
+      const done = () => {
+        if (++settled < entries.length || winner >= 0) return;
+        if (req.signal && req.signal.aborted) return reject(new AbortedError());
+        reject(errs.find((e) => e && !(e instanceof AbortedError) && e.name !== 'AbortError') || errs[0] || new Error('Bulut beyinleri cevap vermedi.'));
+      };
+      entries.forEach((e, i) => {
+        const go = () => {
+          if (winner >= 0 || (req.signal && req.signal.aborted)) { done(); return; }
+          const signal = req.signal ? AbortSignal.any([req.signal, ctrls[i].signal]) : ctrls[i].signal;
+          e.fn({ ...req, signal, onText: (d) => { claim(i); if (winner === i) req.onText(d); }, onSlow: winner < 0 ? req.onSlow : undefined })
+            .then((msg) => {
+              claim(i);
+              if (winner === i) resolve({ ...msg, provider: e.name });
+              else done();
+            })
+            .catch((err) => {
+              errs[i] = err;
+              if (winner === i) reject(err);
+              else done();
+            });
+        };
+        if (e.delay) setTimeout(go, e.delay); else go();
+      });
+    });
+  }
+
   async function cloudAgentLoop(emit, signal, text, images, provider = 'gemini') {
     const evidence = { text: '', wiki: new Map() };
     const sys = systemPrompt() + `
@@ -1113,16 +1216,27 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       emit({ t: 'status', v: `⚙️ ${info.title}` });
       return Promise.resolve(true);
     };
-    let model = provider === 'gemini' ? await cloudModel(false) : '';
+    let model = '';
+    if (provider === 'gemini') model = await cloudModel(false);
+    else if (provider === 'mix') model = await cloudModel(false).catch(() => ''); // Gemini'ye ulaşılamazsa Groq tek başına yarışır
     try {
       for (let step = 0; step < MAX_STEPS; step++) {
         if (signal.aborted) throw new AbortedError();
         let emitted = false;
         const scenes = createSceneFilter({ emitText: (v) => { if (v.trim()) emitted = true; emit({ t: 'text', v }); }, emitVisual: (v) => emit({ t: 'visual', v }), evidence });
         const req = { model, messages: [{ role: 'system', content: sys }, ...cconv.messages], tools, signal, onText: (d) => scenes.push(d), onSlow: () => emit({ t: 'status', v: '⏳ Gemini yavaş, başka model deneniyor…' }) };
-        const msg = provider === 'groq' ? await groqCall(req) : await cloudCall(req);
-        model = msg.model;
+        let msg;
+        if (provider === 'mix') {
+          // Görüntülü sorularda Gemini daha iyi görür: ona biraz öncelik verilir
+          const hasImg = images.length > 0 && step === 0;
+          msg = await raceCall(req, [
+            { name: 'groq', fn: groqCall, delay: hasImg ? 2500 : 0 },
+            { name: 'gemini', fn: cloudCall, delay: 0 },
+          ]);
+        } else msg = { ...(provider === 'groq' ? await groqCall(req) : await cloudCall(req)), provider };
+        if (msg.provider === 'gemini') model = msg.model;
         delete msg.model;
+        delete msg.provider;
         scenes.flush();
         if (!msg.tool_calls && !emitted) {
           const plain = String(msg.content || '').replace(/\[\[[\s\S]*?\]\]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1371,6 +1485,20 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       }
     };
 
+    const runMix = async () => {
+      try {
+        await cloudAgentLoop(emit, ac.signal, imgText, images, 'mix');
+        conv.lastActive = Date.now();
+        return true;
+      } catch (err) {
+        if (ac.signal.aborted || err instanceof AbortedError || (err && err.name === 'AbortError')) return true;
+        console.error('Birleşik beyin hatası:', err && err.message);
+        groqDownUntil = Date.now() + 20_000;
+        cloudDownUntil = Date.now() + (err && err.kind === 'quota' ? 5 * 60_000 : 20_000);
+        return false;
+      }
+    };
+
     const runCloud = async () => {
       try {
         await cloudAgentLoop(emit, ac.signal, imgText, images);
@@ -1394,7 +1522,14 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
 
     try {
       if (brain === 'bulut' && !/claude/i.test(text)) {
-        if (cfg('groqKey') && Date.now() > groqDownUntil) {
+        const groqOk = cfg('groqKey') && Date.now() > groqDownUntil;
+        const gemOk = cfg('cloudKey') && Date.now() > cloudDownUntil;
+        if (groqOk && gemOk && cfg('brainMix') !== false) { // ikisi birlikte
+          if (await runMix()) return;
+          await runLocal('🆓 Bulut beyinleri cevap vermedi, bilgisayardaki beyin cevaplıyor');
+          return;
+        }
+        if (groqOk) {
           if (await runGroq()) return;
           emit({ t: 'status', v: cfg('cloudKey') ? '⏳ Groq cevap vermedi, Gemini deneniyor' : '⏳ Groq cevap vermedi, bilgisayardaki beyin cevaplıyor' });
         }

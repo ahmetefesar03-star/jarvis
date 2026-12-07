@@ -338,7 +338,26 @@
       </section>
 
       <section>
-        <h3>ElevenLabs <span class="sub2">(ses ve konuşma tanıma)</span></h3>
+        <h3>Jarvis'in sesi <span class="sub2">(ücretsiz, anahtar gerekmez)</span></h3>
+        <label class="field">Ses motoru
+          <select id="set-tts-engine">
+            <option value="auto">Otomatik: ElevenLabs varsa o, kotası bitince ücretsiz ses</option>
+            <option value="free">Hep ücretsiz ses (ElevenLabs kullanma)</option>
+          </select>
+        </label>
+        <label class="field">Ücretsiz ses
+          <select id="set-free-voice">
+            <option value="tr-TR-AhmetNeural">Ahmet: erkek, doğal (önerilen)</option>
+            <option value="tr-TR-EmelNeural">Emel: kadın, doğal</option>
+          </select>
+        </label>
+        <button id="free-voice-test" type="button" class="wide">▶ Ücretsiz sesi dene</button>
+        <p id="free-voice-line" class="test-line"></p>
+        <p class="help">Konuşma tanıma için Groq anahtarı yeterli (Beyin bölümü). ElevenLabs isteğe bağlıdır.</p>
+      </section>
+
+      <section>
+        <h3>ElevenLabs <span class="sub2">(isteğe bağlı: ses ve konuşma tanıma)</span></h3>
         <label class="field">API anahtarı
           <input id="set-xi-key" type="password" autocomplete="off" spellcheck="false" placeholder="ElevenLabs anahtarı">
         </label>

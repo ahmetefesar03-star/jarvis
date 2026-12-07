@@ -605,7 +605,7 @@ async function checkSetup() {
     }
     if (health.tts && engine.ctx) {
       speaker.useElevenLabs(engine.ctx);
-      speaker.onError = (msg) => showNotice(`ElevenLabs: ${msg} Şimdilik bilgisayarın kendi sesi kullanılıyor.`);
+      speaker.onError = (msg) => showNotice(`Ses: ${msg} Şimdilik bilgisayarın kendi sesi kullanılıyor.`);
     } else {
       speaker.disableElevenLabs();
     }
@@ -775,6 +775,24 @@ $('cloud-test').addEventListener('click', (e) => withBusy(e.currentTarget, async
   }
   if (j.ok) speaker.announce(j.text);
 }));
+$('free-voice-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  const el = $('free-voice-line');
+  await saveSettings();
+  el.textContent = '⏳ Ses hazırlanıyor…';
+  el.className = 'test-line';
+  const r = await fetch('/api/tts/free-test', JSON_POST);
+  if (!r.ok) { let m = 'Ses alınamadı.'; try { m = (await r.json()).message || m; } catch { /* */ } el.textContent = '✗ ' + m; el.className = 'test-line err'; return; }
+  const engineName = { edge: 'Microsoft sinir ağı sesi', google: 'Google sesi', cache: 'kayıtlı ses' }[r.headers.get('X-TTS-Engine')] || 'ücretsiz ses';
+  const ab = await r.arrayBuffer();
+  const ctx = engine.ctx || new AudioContext();
+  const buf = await ctx.decodeAudioData(ab);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(ctx.destination);
+  src.start();
+  el.textContent = `✓ Çalışıyor: ${engineName}`;
+  el.className = 'test-line ok';
+}));
 $('groq-get').addEventListener('click', () => window.open('https://console.groq.com/keys', '_blank'));
 $('groq-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
   const el = $('groq-line');
@@ -866,6 +884,8 @@ async function openSettings() {
     $('set-cloud-key').placeholder = st.cloudKeySet ? `Kayıtlı (${st.cloudKeyHint}). Değiştirmek için yenisini yapıştırın` : 'AIza...';
     $('cloud-line').textContent = st.cloudKeySet ? `Model: ${st.cloudModel || 'ilk soruda otomatik seçilecek'}` + (st.cloudErr ? ` · Son hata: ${st.cloudErr}` : '') : '';
     $('cloud-line').className = 'test-line' + (st.cloudErr ? ' err' : st.cloudKeySet ? ' ok' : '');
+    $('set-tts-engine').value = st.ttsEngine || 'auto';
+    $('set-free-voice').value = st.freeVoice || 'tr-TR-AhmetNeural';
     $('set-groq-key').value = '';
     $('set-groq-key').placeholder = st.groqKeySet ? `Kayıtlı (${st.groqKeyHint}). Değiştirmek için yenisini yapıştırın` : 'gsk_...';
     $('groq-line').textContent = st.groqKeySet ? `Model: ${st.groqModel || 'ilk soruda otomatik seçilecek'}` + (st.groqErr ? ` · Son hata: ${st.groqErr}` : '') : '';
@@ -905,6 +925,8 @@ async function saveSettings() {
     brain: $('set-brain').value,
     cloudKey: $('set-cloud-key').value.trim() || undefined,
     groqKey: $('set-groq-key').value.trim() || undefined,
+    ttsEngine: $('set-tts-engine').value,
+    freeVoice: $('set-free-voice').value,
     localModel: $('set-local-model').value || undefined,
     xiModel: setXiModel.value,
     web: setWeb.checked,
@@ -1187,7 +1209,7 @@ function updateIndicators(health) {
       setIndicator('ind-brain', health.keysConfigured && health.keysConfigured.claude, health.keysConfigured && health.keysConfigured.claude ? name : 'ANAHTAR YOK');
     } else {
       setIndicator('ind-brain', health.brain !== 'bulut' || health.cloudKey || health.groqKey,
-        health.brain === 'bulut' ? (health.groqKey ? 'GROQ' : health.cloudKey ? 'GEMİNİ' : 'ANAHTAR YOK') : health.brain === 'yerel' ? 'BEDAVA' : 'BEDAVA+CLAUDE');
+        health.brain === 'bulut' ? (health.groqKey && health.cloudKey ? 'GROQ+GEMİNİ' : health.groqKey ? 'GROQ' : health.cloudKey ? 'GEMİNİ' : 'ANAHTAR YOK') : health.brain === 'yerel' ? 'BEDAVA' : 'BEDAVA+CLAUDE');
     }
   }
 }
