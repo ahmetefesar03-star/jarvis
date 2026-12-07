@@ -553,3 +553,4 @@ body.cam-big-on .col-left { transform: none; z-index: 80; overflow: visible; }
 .cloud-results .err { color: #e69a8f; }
 .cloud-results b { min-width: 0; flex: 0 0 auto; font-weight: 600; }
 .cloud-results span { opacity: 0.85; overflow-wrap: anywhere; }
+#piper-bar-fill { height: 100%; width: 0; background: #5fd0e4; transition: width 0.3s; }

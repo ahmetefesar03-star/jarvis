@@ -20,7 +20,8 @@ const DEFAULTS = {
   brain: 'bulut',          // bulut: bedava Gemini (yoksa bilgisayardaki model) · yerel · karma · claude
   localModel: 'qwen3:8b',
   freeVoice: 'tr-TR-AhmetNeural', // ücretsiz ses (Edge sinir ağı)
-  ttsEngine: 'auto',       // auto: ElevenLabs varsa o, yoksa ücretsiz · free: hep ücretsiz
+  ttsEngine: 'auto',       // auto: ElevenLabs varsa o, yoksa ücretsiz · free: hep ücretsiz · piper: bilgisayardaki ses
+  piperVoice: 'tr_TR-fahrettin-medium',
   groqModel: '',           // boşsa en iyi Groq modeli kendiliğinden seçilir
   cloudModel: '',          // boşsa en iyi Gemini Flash modeli kendiliğinden seçilir
   phone: false,            // telefondan bağlanma (aynı Wi-Fi)

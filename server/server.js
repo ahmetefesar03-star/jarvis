@@ -18,6 +18,7 @@ const local = require('./local-brain');
 const cloud = require('./cloud-brain');
 const groq = require('./groq-brain');
 const freeTts = require('./free-tts');
+const piperTts = require('./piper-tts');
 const phone = require('./phone');
 const QRCode = require('qrcode');
 const input = require('./input-helper');
@@ -199,6 +200,8 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       cloudErr: lastCloudErr,
       ttsEngine: cfg('ttsEngine'),
       freeVoice: cfg('freeVoice'),
+      piperVoice: cfg('piperVoice'),
+      piper: piperTts.status(cfg('piperVoice')),
       xiErr: lastXiErr,
       groqKeySet: Boolean(cfg('groqKey')),
       groqKeyHint: hint('groqKey'),
@@ -260,7 +263,8 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     if (typeof b.localModel === 'string' && LOCAL_IDS.has(b.localModel)) { out.localModel = b.localModel; local.warm(b.localModel); }
     if (typeof b.xiVoiceId === 'string') out.xiVoiceId = b.xiVoiceId.trim().slice(0, 100);
     if (typeof b.xiVoiceName === 'string') out.xiVoiceName = b.xiVoiceName.trim().slice(0, 100);
-    if (b.ttsEngine === 'auto' || b.ttsEngine === 'free') out.ttsEngine = b.ttsEngine;
+    if (['auto', 'free', 'piper'].includes(b.ttsEngine)) out.ttsEngine = b.ttsEngine;
+    if (typeof b.piperVoice === 'string' && piperTts.VOICES.some((v) => v.id === b.piperVoice)) out.piperVoice = b.piperVoice;
     if (typeof b.freeVoice === 'string' && freeTts.VOICES.some((v) => v.id === b.freeVoice)) out.freeVoice = b.freeVoice;
     if (typeof b.web === 'boolean') out.web = b.web;
     if (typeof b.confirmAlways === 'boolean') out.confirmAlways = b.confirmAlways;
@@ -747,24 +751,40 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
   });
 
   // Ücretsiz ses (Edge sinir ağı sesi → Google); önbelleğe alınır.
+  if (cacheDir) piperTts.setDir(path.join(path.dirname(cacheDir), 'piper'));
   async function freeTtsReply(res, text) {
     const voice = cfg('freeVoice');
-    const cacheFile = cacheDir ? path.join(cacheDir, crypto.createHash('sha256').update(`free|${voice}|${text}`).digest('hex') + '.mp3') : null;
+    const pv = cfg('piperVoice');
+    const piper = { ready: piperTts.ready(pv), speak: (t) => piperTts.speak(t, pv) };
+    const engineWanted = cfg('ttsEngine') === 'piper' ? 'piper' : 'free';
+    // Önbellekte yalnızca doğal (Microsoft) ses ve bilgisayar sesi tutulur
+    const key = engineWanted === 'piper' ? `piper|${pv}|${text}` : `free2|${voice}|${text}`; // free2: eski Google kayıtları kullanılmasın
+    const cacheFile = cacheDir ? path.join(cacheDir, crypto.createHash('sha256').update(key).digest('hex') + '.mp3') : null;
     if (cacheFile && fs.existsSync(cacheFile)) {
       res.status(200).set({ 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-TTS-Engine': 'cache' });
       return fs.createReadStream(cacheFile).pipe(res);
     }
     try {
-      const { audio, engine } = await freeTts.speak(text, { voice });
-      if (cacheFile && audio.length > 0) fs.promises.writeFile(cacheFile, audio).then(() => trimCache()).catch(() => {});
-      res.status(200).set({ 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-TTS-Engine': engine });
+      const { audio, engine, type } = await freeTts.speak(text, { voice, piper, engine: engineWanted });
+      if (cacheFile && audio.length > 0 && engine !== 'google') fs.promises.writeFile(cacheFile, audio).then(() => trimCache()).catch(() => {});
+      res.status(200).set({ 'Content-Type': type || 'audio/mpeg', 'Cache-Control': 'no-store', 'X-TTS-Engine': engine, 'X-TTS-Note': encodeURIComponent(engine === 'google' ? freeTts.lastError() : '') });
       res.end(audio);
     } catch (err) {
       if (!res.headersSent) res.status(502).json({ error: 'tts_free', kind: 'other', message: 'Ücretsiz ses alınamadı: ' + (err && err.message) });
     }
   }
 
-  app.post('/api/tts/free-test', (req, res) => freeTtsReply(res, 'Merhaba efendim, ben Jarvis. Sesim artık ücretsiz ve her zaman hazır.'));
+  app.post('/api/tts/free-test', (req, res) => { freeTts.resetEdge(); freeTtsReply(res, `Merhaba efendim, ben Jarvis. Sesim artık ücretsiz ve her zaman hazır. ${new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}`); });
+  app.post('/api/piper/install', async (req, res) => {
+    res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+    try {
+      await piperTts.install(cfg('piperVoice'), (p) => res.write(JSON.stringify(p) + '\n'));
+      res.write(JSON.stringify({ bitti: true }) + '\n');
+    } catch (err) {
+      res.write(JSON.stringify({ hata: String(err.message || err).slice(0, 200) }) + '\n');
+    }
+    res.end();
+  });
 
   app.post('/api/tts', async (req, res) => {
     const key = cfg('xiKey');
@@ -772,7 +792,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     const voice = typeof b.voiceId === 'string' && b.voiceId.trim() ? b.voiceId.trim() : cfg('xiVoiceId');
     const text = typeof b.text === 'string' ? b.text.trim() : '';
     if (!text || text.length > 1000) return res.status(400).json({ error: 'bad_request', message: 'Geçersiz metin.' });
-    if (!key || !voice || cfg('ttsEngine') === 'free' || (Date.now() < xiDownUntil && !b.voiceId)) return freeTtsReply(res, text);
+    if (!key || !voice || cfg('ttsEngine') === 'free' || cfg('ttsEngine') === 'piper' || (Date.now() < xiDownUntil && !b.voiceId)) return freeTtsReply(res, text);
     // ElevenLabs kalıcı hata verirse ücretsiz sese geç (kota bitti, anahtar geçersiz…)
     const xiFail = (prob) => {
       if (b.voiceId) return res.status(502).json({ error: 'tts_upstream', kind: prob.kind, message: prob.message }); // ses önizlemesi

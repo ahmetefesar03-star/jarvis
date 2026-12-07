@@ -342,16 +342,27 @@
         <label class="field">Ses motoru
           <select id="set-tts-engine">
             <option value="auto">Otomatik: ElevenLabs varsa o, kotası bitince ücretsiz ses</option>
-            <option value="free">Hep ücretsiz ses (ElevenLabs kullanma)</option>
+            <option value="free">Hep ücretsiz internet sesi (Microsoft doğal ses)</option>
+            <option value="piper">Bilgisayardaki ses: sınırsız, internetsiz (Piper)</option>
           </select>
         </label>
-        <label class="field">Ücretsiz ses
+        <label class="field">İnternet sesi (Microsoft doğal)
           <select id="set-free-voice">
             <option value="tr-TR-AhmetNeural">Ahmet: erkek, doğal (önerilen)</option>
             <option value="tr-TR-EmelNeural">Emel: kadın, doğal</option>
           </select>
         </label>
-        <button id="free-voice-test" type="button" class="wide">▶ Ücretsiz sesi dene</button>
+        <label class="field">Bilgisayardaki ses (sınırsız)
+          <select id="set-piper-voice">
+            <option value="tr_TR-fahrettin-medium">Fahrettin (erkek)</option>
+            <option value="tr_TR-fettah-medium">Fettah (erkek)</option>
+            <option value="tr_TR-dfki-medium">Dfki (erkek, tok)</option>
+          </select>
+        </label>
+        <p id="piper-status" class="test-line"></p>
+        <button id="piper-install" type="button" class="wide">Bilgisayara sınırsız ses kur (bir kez, ~85 MB)</button>
+        <div id="piper-bar" class="local-bar" hidden><div id="piper-bar-fill"></div></div>
+        <button id="free-voice-test" type="button" class="wide">▶ Sesi dene</button>
         <p id="free-voice-line" class="test-line"></p>
         <p class="help">Konuşma tanıma için Groq anahtarı yeterli (Beyin bölümü). ElevenLabs isteğe bağlıdır.</p>
       </section>

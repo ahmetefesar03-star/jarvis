@@ -8,7 +8,8 @@
 const crypto = require('crypto');
 
 const TRUSTED = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
-const CHROMIUM = '140.0.3485.14';
+const CHROMIUM = '143.0.3650.75';
+let clockSkew = 0; // bilgisayarın saati yanlışsa Microsoft'un saatine göre düzeltilir (sn)
 const EDGE_WSS = process.env.JARVIS_TEST_EDGE_TTS_URL || 'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1';
 const GOOGLE_TTS = process.env.JARVIS_TEST_GOOGLE_TTS_URL || 'https://translate.google.com/translate_tts';
 
@@ -19,7 +20,7 @@ const VOICES = [
 
 // Microsoft'un istediği zaman damgalı anahtar (5 dakikada bir değişir)
 function secMsGec() {
-  let ticks = Math.floor(Date.now() / 1000) + 11644473600;
+  let ticks = Math.floor(Date.now() / 1000 + clockSkew) + 11644473600;
   ticks -= ticks % 300;
   const win = BigInt(ticks) * 10000000n;
   return crypto.createHash('sha256').update(`${win}${TRUSTED}`, 'ascii').digest('hex').toUpperCase();
@@ -28,7 +29,7 @@ function secMsGec() {
 const xmlEsc = (s) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
 const stamp = () => new Date().toString(); // Edge'in kendi biçimi
 
-function edgeTts(text, { voice = VOICES[0].id, rate = '+5%', pitch = '-2Hz', timeoutMs = 12_000 } = {}) {
+function edgeOnce(text, { voice = VOICES[0].id, rate = '+5%', pitch = '-2Hz', timeoutMs = 12_000 } = {}) {
   const WebSocket = require('ws');
   return new Promise((resolve, reject) => {
     const conn = crypto.randomUUID().replace(/-/g, '');
@@ -41,6 +42,8 @@ function edgeTts(text, { voice = VOICES[0].id, rate = '+5%', pitch = '-2Hz', tim
         Origin: 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
         'User-Agent': `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36 Edg/${major}.0.0.0`,
         'Accept-Language': 'en-US,en;q=0.9',
+        'Accept-Encoding': 'gzip, deflate, br, zstd',
+        Cookie: `muid=${crypto.randomBytes(16).toString('hex').toUpperCase()};`,
       },
     });
     const chunks = [];
@@ -70,10 +73,29 @@ function edgeTts(text, { voice = VOICES[0].id, rate = '+5%', pitch = '-2Hz', tim
         if (/Path:audio/.test(head)) chunks.push(buf.subarray(2 + hl));
       } else if (/Path:turn\.end/.test(String(data))) finish();
     });
-    ws.on('unexpected-response', (req, res) => finish(new Error(`Edge sesi reddedildi (HTTP ${res.statusCode})`)));
+    ws.on('unexpected-response', (req, res) => {
+      const err = new Error(`Microsoft sesi reddedildi (HTTP ${res.statusCode})`);
+      err.status = res.statusCode;
+      const d = Date.parse(res.headers.date || '');
+      if (Number.isFinite(d)) err.serverTime = d / 1000;
+      finish(err);
+    });
     ws.on('error', (err) => finish(err));
     ws.on('close', () => finish(chunks.length ? null : new Error('Edge bağlantısı kapandı')));
   });
+}
+
+// 403 gelirse bilgisayarın saati Microsoft'unkine göre düzeltilip bir kez daha denenir
+async function edgeTts(text, opts = {}) {
+  try {
+    return await edgeOnce(text, opts);
+  } catch (err) {
+    if (err.status === 403 && err.serverTime) {
+      clockSkew = err.serverTime - Date.now() / 1000;
+      return edgeOnce(text, opts);
+    }
+    throw err;
+  }
 }
 
 // Google Çeviri sesi: en fazla ~180 karakterlik parçalar, MP3'ler art arda eklenir.
@@ -98,20 +120,32 @@ async function googleTts(text, { timeoutMs = 10_000 } = {}) {
 }
 
 let edgeDownUntil = 0;
-// Önce Edge, olmazsa Google. { audio, engine } döndürür.
+let lastEdgeErr = '';
+// Sıra: Microsoft doğal sesi → bilgisayardaki ses (Piper, kuruluysa) → Google. { audio, engine, type } döndürür.
 async function speak(text, opts = {}) {
   let firstErr;
+  const piper = opts.piper; // { ready, speak }
+  if (opts.engine === 'piper' && piper && piper.ready) {
+    return { audio: await piper.speak(text), engine: 'piper', type: 'audio/wav' };
+  }
   if (Date.now() > edgeDownUntil) {
-    try { return { audio: await edgeTts(text, opts), engine: 'edge' }; } catch (err) {
+    try { const audio = await edgeTts(text, opts); lastEdgeErr = ''; return { audio, engine: 'edge', type: 'audio/mpeg' }; } catch (err) {
       firstErr = err;
-      edgeDownUntil = Date.now() + 60_000; // bir dakika Google'la devam
-      console.error('Ücretsiz ses (Edge) başarısız:', err.message);
+      lastEdgeErr = err.message;
+      edgeDownUntil = Date.now() + 5 * 60_000; // bir süre diğer sesle devam
+      console.error('Ücretsiz ses (Microsoft) başarısız:', err.message);
     }
   }
-  try { return { audio: await googleTts(text), engine: 'google' }; } catch (err) {
+  if (piper && piper.ready) {
+    try { return { audio: await piper.speak(text), engine: 'piper', type: 'audio/wav' }; } catch (err) {
+      console.error('Bilgisayardaki ses başarısız:', err.message);
+      firstErr = firstErr || err;
+    }
+  }
+  try { return { audio: await googleTts(text), engine: 'google', type: 'audio/mpeg' }; } catch (err) {
     console.error('Ücretsiz ses (Google) başarısız:', err.message);
     throw firstErr || err;
   }
 }
 
-module.exports = { VOICES, speak, edgeTts, googleTts, secMsGec };
+module.exports = { VOICES, speak, edgeTts, googleTts, secMsGec, lastError: () => lastEdgeErr, resetEdge: () => { edgeDownUntil = 0; } };

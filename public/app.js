@@ -782,7 +782,9 @@ $('free-voice-test').addEventListener('click', (e) => withBusy(e.currentTarget, 
   el.className = 'test-line';
   const r = await fetch('/api/tts/free-test', JSON_POST);
   if (!r.ok) { let m = 'Ses alınamadı.'; try { m = (await r.json()).message || m; } catch { /* */ } el.textContent = '✗ ' + m; el.className = 'test-line err'; return; }
-  const engineName = { edge: 'Microsoft sinir ağı sesi', google: 'Google sesi', cache: 'kayıtlı ses' }[r.headers.get('X-TTS-Engine')] || 'ücretsiz ses';
+  const eng = r.headers.get('X-TTS-Engine');
+  const note = decodeURIComponent(r.headers.get('X-TTS-Note') || '');
+  const engineName = { edge: 'Microsoft doğal sesi', google: 'Google sesi (yedek)', cache: 'kayıtlı ses', piper: 'bilgisayardaki sınırsız ses' }[eng] || 'ücretsiz ses';
   const ab = await r.arrayBuffer();
   const ctx = engine.ctx || new AudioContext();
   const buf = await ctx.decodeAudioData(ab);
@@ -790,8 +792,59 @@ $('free-voice-test').addEventListener('click', (e) => withBusy(e.currentTarget, 
   src.buffer = buf;
   src.connect(ctx.destination);
   src.start();
-  el.textContent = `✓ Çalışıyor: ${engineName}`;
-  el.className = 'test-line ok';
+  if (eng === 'google') {
+    el.textContent = `⚠ Google sesi (yedek) çalıyor. Microsoft sesi açılamadı${note ? ': ' + note : ''}. Daha iyi ses için "Bilgisayara sınırsız ses kur"a basın.`;
+    el.className = 'test-line err';
+  } else {
+    el.textContent = `✓ Çalışıyor: ${engineName}`;
+    el.className = 'test-line ok';
+  }
+}));
+function showPiper(p) {
+  const el = $('piper-status');
+  if (!p) { el.textContent = ''; return; }
+  if (!p.supported) { el.textContent = 'Bilgisayardaki ses yalnızca Windows\'ta çalışır.'; el.className = 'test-line'; $('piper-install').hidden = true; return; }
+  const ok = p.program && p.voice;
+  el.textContent = ok ? '✓ Bilgisayardaki ses kurulu: sınırsız ve internetsiz.' : 'Bilgisayardaki ses kurulu değil.';
+  el.className = 'test-line' + (ok ? ' ok' : '');
+  $('piper-install').hidden = ok;
+}
+$('set-piper-voice').addEventListener('change', async () => { await saveSettings(); const st = await (await fetch('/api/settings')).json(); showPiper(st.piper); });
+$('piper-install').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  await saveSettings();
+  const el = $('piper-status');
+  const bar = $('piper-bar');
+  bar.hidden = false;
+  el.textContent = '⏳ İndiriliyor…';
+  el.className = 'test-line';
+  try {
+    const r = await fetch('/api/piper/install', JSON_POST);
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    let fail = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        if (!line.trim()) continue;
+        const j = JSON.parse(line);
+        if (j.hata) fail = j.hata;
+        else if (j.durum) { el.textContent = `⏳ ${j.durum}${j.yuzde != null ? ` %${j.yuzde}` : ''}`; $('piper-bar-fill').style.width = `${j.yuzde || 0}%`; }
+      }
+    }
+    if (fail) { el.textContent = '✗ ' + fail; el.className = 'test-line err'; return; }
+    $('set-tts-engine').value = 'piper';
+    await saveSettings();
+    const st = await (await fetch('/api/settings')).json();
+    showPiper(st.piper);
+    $('free-voice-test').click();
+  } finally {
+    bar.hidden = true;
+  }
 }));
 $('groq-get').addEventListener('click', () => window.open('https://console.groq.com/keys', '_blank'));
 $('groq-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
@@ -886,6 +939,8 @@ async function openSettings() {
     $('cloud-line').className = 'test-line' + (st.cloudErr ? ' err' : st.cloudKeySet ? ' ok' : '');
     $('set-tts-engine').value = st.ttsEngine || 'auto';
     $('set-free-voice').value = st.freeVoice || 'tr-TR-AhmetNeural';
+    $('set-piper-voice').value = st.piperVoice || 'tr_TR-fahrettin-medium';
+    showPiper(st.piper);
     $('set-groq-key').value = '';
     $('set-groq-key').placeholder = st.groqKeySet ? `Kayıtlı (${st.groqKeyHint}). Değiştirmek için yenisini yapıştırın` : 'gsk_...';
     $('groq-line').textContent = st.groqKeySet ? `Model: ${st.groqModel || 'ilk soruda otomatik seçilecek'}` + (st.groqErr ? ` · Son hata: ${st.groqErr}` : '') : '';
@@ -927,6 +982,7 @@ async function saveSettings() {
     groqKey: $('set-groq-key').value.trim() || undefined,
     ttsEngine: $('set-tts-engine').value,
     freeVoice: $('set-free-voice').value,
+    piperVoice: $('set-piper-voice').value,
     localModel: $('set-local-model').value || undefined,
     xiModel: setXiModel.value,
     web: setWeb.checked,
