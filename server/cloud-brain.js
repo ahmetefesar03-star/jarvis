@@ -25,7 +25,7 @@ function explain(status, t) {
   if (/location is not supported|not available in your country|unsupported (country|region)/i.test(all)) return { kind: 'key', text: 'Google, bağlandığınız konumdan Gemini\'ye izin vermiyor. VPN açıksa kapatın (ya da desteklenen bir ülkeye geçin).' };
   if (/API_KEY_HTTP_REFERRER|API_KEY_IP|API_KEY_ANDROID|API_KEY_IOS|API_KEY_SERVICE_BLOCKED|referer restrictions|are blocked/i.test(all)) return { kind: 'key', text: 'Anahtarda kısıtlama var (web sitesi/IP/API). AI Studio\'da kısıtlamasız yeni bir anahtar oluşturun.' };
   if (/billing|FREE_TIER|limit: 0/i.test(all)) return { kind: 'quota', text: 'Bu modelin ücretsiz kullanımı bu hesapta kapalı ya da dolmuş. Biraz sonra yeniden deneyin.' };
-  if (status === 401 || status === 403) return { kind: 'key', text: `Google anahtarı reddetti (HTTP ${status}): ${msg.slice(0, 160)}` };
+  if (status === 401 || status === 403) return { kind: 'key', generic: status === 403, text: `Google anahtarı reddetti (HTTP ${status}): ${msg.slice(0, 160)}` };
   return null;
 }
 
@@ -71,8 +71,17 @@ async function listModels(key) {
   return [...new Set(ids)].sort((a, b) => score(b) - score(a));
 }
 
+// Ücretsiz kullanıma en uygun sıra: Flash (yeniden eskiye, kararlı olanlar önce) → Flash-Lite → diğerleri → Pro.
+// Pro ve adı tanınmayan yeni modellerin ücretsiz sınırı çoğu zaman yok ya da çok düşük.
+function rankFree(models) {
+  const v = (id) => verOf(id);
+  const group = (id) => (/flash/.test(id) && !/lite/.test(id) ? 0 : /flash/.test(id) ? 1 : /pro|ultra/.test(id) ? 3 : 2);
+  const unstable = (id) => (/(preview|exp)/.test(id) ? 1 : 0);
+  return [...new Set(models)].sort((a, b) => group(a) - group(b) || unstable(a) - unstable(b) || v(b) - v(a) || a.length - b.length);
+}
+
 function pickBest(models) {
-  return models.find((m) => /flash/.test(m) && !/lite/.test(m)) || models[0] || DEFAULT_MODEL;
+  return rankFree(models)[0] || DEFAULT_MODEL;
 }
 
 // Anthropic araç tanımı → OpenAI biçimi
@@ -128,8 +137,14 @@ async function classify(r, model, hasEffort) {
   const t = await r.text().catch(() => '');
   if (r.status === 400 && hasEffort && /reasoning|thinking|effort|budget|level/i.test(t)) return 'effort';
   const ex = r.status === 429 ? null : explain(r.status, t);
+  // Bu modele özel yetki sorunu (anahtar geçerli ama model kapalı): diğer modele geçilsin
+  if (ex && ex.kind === 'key' && ex.generic) throw new CloudError(`${model} modeli bu anahtarla kullanılamıyor.`, 'model');
   if (ex && ex.kind === 'key') throw new CloudError(ex.text, 'key');
-  if (r.status === 429 || (ex && ex.kind === 'quota')) throw new CloudError(`Gemini ücretsiz sınırı doldu (${model}).`, 'quota');
+  if (r.status === 429 || (ex && ex.kind === 'quota')) {
+    const zero = /limit: 0\b/.test(t); // bu model hiç ücretsiz değil
+    const day = /PerDay|per day|daily/i.test(t);
+    throw Object.assign(new CloudError(zero ? `${model} modeli ücretsiz değil.` : `Gemini ücretsiz sınırı doldu (${model}).`, 'quota'), { zero, day });
+  }
   if (r.status === 404 || /not found|is not supported for/i.test(t)) throw new CloudError(`Gemini modeli (${model}) bulunamadı.`, 'model');
   if (r.status >= 500) throw new CloudError(`Google'ın ${model} modeli şu an yoğun (HTTP ${r.status}). Biraz sonra yeniden deneyin.`, 'net');
   let msg = t;
@@ -302,4 +317,4 @@ async function chatOnce(opts) {
   throw firstErr;
 }
 
-module.exports = { explain, BASE, NATIVE, DEFAULT_MODEL, FALLBACK_MODELS, CloudError, listModels, pickBest, toTools, toNative, chatOnce };
+module.exports = { rankFree, explain, BASE, NATIVE, DEFAULT_MODEL, FALLBACK_MODELS, CloudError, listModels, pickBest, toTools, toNative, chatOnce };

@@ -984,14 +984,17 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
   }
   // Google bir modelde "yoğun" (503) ya da dakikalık sınır (429) derse aynı model bir kez daha,
   // sonra sırayla diğer ücretsiz modeller denenir. Çalışan model hatırlanır.
+  const cloudSkip = new Map(); // sınırı dolmuş ya da ücretsiz olmayan model → ne zamana kadar atlanacak
   async function cloudCall(opts) {
     const first = opts.model || await cloudModel(false);
     if (!cloudList) { try { cloudList = await cloud.listModels(cfg('cloudKey')); } catch { cloudList = []; } }
-    const stable = (m) => !/(preview|exp)/.test(m);
-    const rest = [...cloud.FALLBACK_MODELS, ...cloudList.filter(stable), ...cloudList]
-      .filter((m) => m !== first && (!cloudList.length || cloudList.includes(m)));
-    const cands = [...new Set([first, ...rest])].slice(0, 6);
+    const now = Date.now();
+    const pool = cloudList.length ? cloud.rankFree(cloudList) : cloud.FALLBACK_MODELS;
+    // Ücretsiz çalışan modeli bulana kadar sırayla denenir (sınır cevabı anında geldiği için hızlıdır)
+    let cands = [...new Set([first, ...pool])].filter((m) => !(cloudSkip.get(m) > now)).slice(0, 15);
+    if (!cands.length) { cloudSkip.clear(); cands = [...new Set([first, ...pool])].slice(0, 15); }
     let lastErr;
+    let quotaErr;
     let timeouts = 0;
     for (const model of cands) {
       if (timeouts >= 2) break; // iki model üst üste takıldıysa sorun büyük ihtimalle bağlantıda: daha fazla bekletme
@@ -1004,18 +1007,26 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
           msg.model = model;
           return msg;
         } catch (err) {
-          if (!(err instanceof cloud.CloudError) || err.kind === 'key' || err.kind === 'other' && !/400/.test(err.message)) throw err;
+          if (!(err instanceof cloud.CloudError) || err.kind === 'key' || err.kind === 'other' && !/\(4\d\d\)/.test(err.message)) throw err;
           lastErr = err;
-          lastCloudErr = `${model}: ${err.message}`;
-          console.error('Gemini denemesi başarısız:', lastCloudErr);
+          console.error('Gemini denemesi başarısız:', `${model}: ${err.message}`);
+          if (err.kind === 'quota') {
+            quotaErr = err;
+            cloudSkip.set(model, Date.now() + (err.zero ? 24 * 3600_000 : err.day ? 6 * 3600_000 : 90_000));
+            break;
+          }
+          if (err.kind === 'model') { cloudSkip.set(model, Date.now() + 24 * 3600_000); break; }
           if (err.kind === 'net' && !err.timeout && attempt === 0) { await new Promise((r) => setTimeout(r, 700)); continue; }
           if (err.timeout) { timeouts++; if (opts.onSlow && timeouts < 2) opts.onSlow(model); }
           break; // sonraki model
         }
       }
     }
-    if (lastErr && lastErr.timeout) throw Object.assign(new cloud.CloudError('Google\'ın sunucuları cevap vermiyor ya da bağlantı çok yavaş. İnterneti, VPN\'i ya da antivirüs/güvenlik duvarını kontrol edin; biraz sonra yeniden deneyin.', 'net'), { timeout: true });
-    throw lastErr || new cloud.CloudError('Gemini cevap vermedi.', 'net');
+    if (lastErr && lastErr.timeout) lastErr = Object.assign(new cloud.CloudError('Google\'ın sunucuları cevap vermiyor ya da bağlantı çok yavaş. İnterneti, VPN\'i ya da antivirüs/güvenlik duvarını kontrol edin; biraz sonra yeniden deneyin.', 'net'), { timeout: true });
+    else if (quotaErr && (!lastErr || lastErr.kind !== 'net')) lastErr = new cloud.CloudError(`Denenen ${cands.length} Gemini modelinin hepsinin ücretsiz sınırı dolu ya da ücretsiz değil. Bir süre sonra kendiliğinden yeniden denenecek; bu arada bilgisayardaki beyin cevaplar.`, 'quota');
+    lastErr = lastErr || new cloud.CloudError('Gemini cevap vermedi.', 'net');
+    lastCloudErr = lastErr.message;
+    throw lastErr;
   }
   async function cloudAgentLoop(emit, signal, text, images) {
     const evidence = { text: '', wiki: new Map() };
@@ -1295,7 +1306,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
         if (ac.signal.aborted || err instanceof AbortedError || (err && err.name === 'AbortError')) return true;
         console.error('Gemini hatası:', err && err.message);
         if (err instanceof cloud.CloudError) {
-          if (err.kind === 'quota') cloudDownUntil = Date.now() + 15 * 60_000;
+          if (err.kind === 'quota') cloudDownUntil = Date.now() + 5 * 60_000;
           else if (err.kind === 'net') cloudDownUntil = Date.now() + 20_000;
           await runLocal(err.kind === 'quota' ? '🆓 Gemini günlük sınırı doldu, bilgisayardaki beyin cevaplıyor'
             : err.kind === 'key' ? '⚠️ Gemini anahtarı geçersiz (AYARLAR → Beyin), bilgisayardaki beyin cevaplıyor'
