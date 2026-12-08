@@ -51,8 +51,12 @@ async function download(url, file, onProgress, label) {
 }
 
 let installing = null;
-function install(voice, onProgress = () => {}) {
-  if (installing) return installing;
+const listeners = new Set();
+function install(voice, onProg = () => {}) {
+  listeners.add(onProg);
+  const done = () => listeners.delete(onProg);
+  if (installing) return installing.finally(done);
+  const onProgress = (p) => { for (const l of listeners) { try { l(p); } catch { /* yok say */ } } };
   installing = (async () => {
     if (!dir) throw new Error('Kurulum klasörü yok');
     fs.mkdirSync(path.join(dir, 'sesler'), { recursive: true });
@@ -71,7 +75,7 @@ function install(voice, onProgress = () => {}) {
     }
     if (!ready(voice)) throw new Error('Kurulum tamamlanamadı');
   })().finally(() => { installing = null; });
-  return installing;
+  return installing.finally(done);
 }
 
 // Aynı anda en fazla 2 seslendirme (bilgisayar zorlanmasın)

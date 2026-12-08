@@ -6,6 +6,7 @@
 // İkisi de resmî olmayan uç noktalardır; çalışmazsa Jarvis bilgisayarın kendi sesiyle okur.
 
 const crypto = require('crypto');
+const { secMsGecV2 } = require('./edge-drm');
 
 const TRUSTED = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 const CHROMIUM = '143.0.3650.75';
@@ -18,22 +19,30 @@ const VOICES = [
   { id: 'tr-TR-EmelNeural', ad: 'Emel (kadın, doğal)' },
 ];
 
-// Microsoft'un istediği zaman damgalı anahtar (5 dakikada bir değişir)
-function secMsGec() {
-  let ticks = Math.floor(Date.now() / 1000 + clockSkew) + 11644473600;
-  ticks -= ticks % 300;
-  const win = BigInt(ticks) * 10000000n;
-  return crypto.createHash('sha256').update(`${win}${TRUSTED}`, 'ascii').digest('hex').toUpperCase();
+// Microsoft'un istediği zaman damgalı anahtar (5 dakikada bir değişir). Aralık 2026'dan beri sürüm 2 zorunlu.
+const secMsGec = () => secMsGecV2(Date.now() / 1000 + clockSkew);
+const GEC_VERSION = `2-${CHROMIUM}`;
+// 'tr-TR-AhmetNeural' → Microsoft'un tam ses adı
+function fullVoice(v) {
+  const m = /^([a-z]{2,3})-([A-Z]{2,4})-(.+Neural)$/.exec(v || '');
+  return m ? `Microsoft Server Speech Text to Speech Voice (${m[1]}-${m[2]}, ${m[3]})` : v;
 }
 
 const xmlEsc = (s) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
-const stamp = () => new Date().toString(); // Edge'in kendi biçimi
+// Edge'in kendi biçimi (her zaman UTC): "Tue Dec 08 2026 18:47:00 GMT+0000 (Coordinated Universal Time)"
+function stamp() {
+  const d = new Date();
+  const D = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()];
+  const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];
+  const p = (n) => String(n).padStart(2, '0');
+  return `${D} ${M} ${p(d.getUTCDate())} ${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())} GMT+0000 (Coordinated Universal Time)`;
+}
 
 function edgeOnce(text, { voice = VOICES[0].id, rate = '+5%', pitch = '-2Hz', timeoutMs = 12_000 } = {}) {
   const WebSocket = require('ws');
   return new Promise((resolve, reject) => {
     const conn = crypto.randomUUID().replace(/-/g, '');
-    const url = `${EDGE_WSS}?TrustedClientToken=${TRUSTED}&Sec-MS-GEC=${secMsGec()}&Sec-MS-GEC-Version=1-${CHROMIUM}&ConnectionId=${conn}`;
+    const url = `${EDGE_WSS}?TrustedClientToken=${TRUSTED}&Sec-MS-GEC=${secMsGec()}&Sec-MS-GEC-Version=${GEC_VERSION}&ConnectionId=${conn}`;
     const major = CHROMIUM.split('.')[0];
     const ws = new WebSocket(url, {
       headers: {
@@ -60,8 +69,8 @@ function edgeOnce(text, { voice = VOICES[0].id, rate = '+5%', pitch = '-2Hz', ti
     const timer = setTimeout(() => finish(new Error('Edge sesi zaman aşımı')), timeoutMs);
     ws.on('open', () => {
       ws.send(`X-Timestamp:${stamp()}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n`
-        + '{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}');
-      const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='tr-TR'><voice name='${voice}'><prosody pitch='${pitch}' rate='${rate}' volume='+0%'>${xmlEsc(text)}</prosody></voice></speak>`;
+        + '{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n');
+      const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='${fullVoice(voice)}'><prosody pitch='${pitch}' rate='${rate}' volume='+0%'>${xmlEsc(text)}</prosody></voice></speak>`;
       ws.send(`X-RequestId:${conn}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${stamp()}Z\r\nPath:ssml\r\n\r\n${ssml}`);
     });
     ws.on('message', (data, isBinary) => {
@@ -91,7 +100,7 @@ async function edgeTts(text, opts = {}) {
     return await edgeOnce(text, opts);
   } catch (err) {
     if (err.status === 403 && err.serverTime) {
-      clockSkew = err.serverTime - Date.now() / 1000;
+      clockSkew += err.serverTime - (Date.now() / 1000 + clockSkew);
       return edgeOnce(text, opts);
     }
     throw err;
@@ -148,4 +157,4 @@ async function speak(text, opts = {}) {
   }
 }
 
-module.exports = { VOICES, speak, edgeTts, googleTts, secMsGec, lastError: () => lastEdgeErr, resetEdge: () => { edgeDownUntil = 0; } };
+module.exports = { VOICES, speak, edgeTts, googleTts, secMsGec, fullVoice, lastError: () => lastEdgeErr, resetEdge: () => { edgeDownUntil = 0; } };

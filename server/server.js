@@ -201,7 +201,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       ttsEngine: cfg('ttsEngine'),
       freeVoice: cfg('freeVoice'),
       piperVoice: cfg('piperVoice'),
-      piper: piperTts.status(cfg('piperVoice')),
+      piper: { ...piperTts.status(cfg('piperVoice')), auto: autoPiperState },
       xiErr: lastXiErr,
       groqKeySet: Boolean(cfg('groqKey')),
       groqKeyHint: hint('groqKey'),
@@ -752,22 +752,37 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
 
   // Ücretsiz ses (Edge sinir ağı sesi → Google); önbelleğe alınır.
   if (cacheDir) piperTts.setDir(path.join(path.dirname(cacheDir), 'piper'));
+  // Microsoft sesi olmazsa ve yalnızca Google kaldıysa: sınırsız bilgisayar sesi (Piper) arka planda kendiliğinden kurulur.
+  let autoPiperTried = false;
+  let autoPiperState = '';
+  function autoPiper(pv) {
+    if (autoPiperTried || !piperTts.status(pv).supported || piperTts.ready(pv)) return;
+    autoPiperTried = true;
+    autoPiperState = 'kuruluyor';
+    console.log('Microsoft sesi alınamadı, bilgisayara sınırsız ses kuruluyor…');
+    piperTts.install(pv, () => {}).then(() => { autoPiperState = 'kuruldu'; console.log('Bilgisayar sesi kuruldu.'); })
+      .catch((err) => { autoPiperState = 'hata: ' + err.message; console.error('Bilgisayar sesi kurulamadı:', err.message); });
+  }
   async function freeTtsReply(res, text) {
     const voice = cfg('freeVoice');
     const pv = cfg('piperVoice');
     const piper = { ready: piperTts.ready(pv), speak: (t) => piperTts.speak(t, pv) };
     const engineWanted = cfg('ttsEngine') === 'piper' ? 'piper' : 'free';
-    // Önbellekte yalnızca doğal (Microsoft) ses ve bilgisayar sesi tutulur
-    const key = engineWanted === 'piper' ? `piper|${pv}|${text}` : `free2|${voice}|${text}`; // free2: eski Google kayıtları kullanılmasın
+    // Önbellekte yalnızca istenen motorun sesi tutulur (yedek ses, Microsoft sesinin yerine geçmesin)
+    const key = engineWanted === 'piper' ? `piper|${pv}|${text}` : `edge3|${voice}|${text}`;
     const cacheFile = cacheDir ? path.join(cacheDir, crypto.createHash('sha256').update(key).digest('hex') + '.mp3') : null;
     if (cacheFile && fs.existsSync(cacheFile)) {
-      res.status(200).set({ 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-TTS-Engine': 'cache' });
+      const head = Buffer.alloc(4);
+      try { const fd = fs.openSync(cacheFile, 'r'); fs.readSync(fd, head, 0, 4, 0); fs.closeSync(fd); } catch { /* yok say */ }
+      res.status(200).set({ 'Content-Type': head.toString() === 'RIFF' ? 'audio/wav' : 'audio/mpeg', 'Cache-Control': 'no-store', 'X-TTS-Engine': 'cache' });
       return fs.createReadStream(cacheFile).pipe(res);
     }
     try {
       const { audio, engine, type } = await freeTts.speak(text, { voice, piper, engine: engineWanted });
-      if (cacheFile && audio.length > 0 && engine !== 'google') fs.promises.writeFile(cacheFile, audio).then(() => trimCache()).catch(() => {});
-      res.status(200).set({ 'Content-Type': type || 'audio/mpeg', 'Cache-Control': 'no-store', 'X-TTS-Engine': engine, 'X-TTS-Note': encodeURIComponent(engine === 'google' ? freeTts.lastError() : '') });
+      const cacheable = engineWanted === 'piper' ? engine === 'piper' : engine === 'edge';
+      if (cacheFile && audio.length > 0 && cacheable) fs.promises.writeFile(cacheFile, audio).then(() => trimCache()).catch(() => {});
+      if (engine === 'google') autoPiper(pv);
+      res.status(200).set({ 'Content-Type': type || 'audio/mpeg', 'Cache-Control': 'no-store', 'X-TTS-Engine': engine, 'X-TTS-Note': encodeURIComponent(engine !== 'edge' && engineWanted !== 'piper' ? freeTts.lastError() : '') });
       res.end(audio);
     } catch (err) {
       if (!res.headersSent) res.status(502).json({ error: 'tts_free', kind: 'other', message: 'Ücretsiz ses alınamadı: ' + (err && err.message) });

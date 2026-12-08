@@ -793,7 +793,8 @@ $('free-voice-test').addEventListener('click', (e) => withBusy(e.currentTarget, 
   src.connect(ctx.destination);
   src.start();
   if (eng === 'google') {
-    el.textContent = `⚠ Google sesi (yedek) çalıyor. Microsoft sesi açılamadı${note ? ': ' + note : ''}. Daha iyi ses için "Bilgisayara sınırsız ses kur"a basın.`;
+    el.textContent = `⚠ Google sesi (yedek) çalıyor. Microsoft sesi açılamadı${note ? ': ' + note : ''}. Jarvis şimdi bilgisayara sınırsız sesi kendiliğinden kuruyor; birkaç dakika sonra tekrar deneyin.`;
+    setTimeout(async () => { try { showPiper((await (await fetch('/api/settings')).json()).piper); } catch { /* */ } }, 1500);
     el.className = 'test-line err';
   } else {
     el.textContent = `✓ Çalışıyor: ${engineName}`;
@@ -805,7 +806,9 @@ function showPiper(p) {
   if (!p) { el.textContent = ''; return; }
   if (!p.supported) { el.textContent = 'Bilgisayardaki ses yalnızca Windows\'ta çalışır.'; el.className = 'test-line'; $('piper-install').hidden = true; return; }
   const ok = p.program && p.voice;
-  el.textContent = ok ? '✓ Bilgisayardaki ses kurulu: sınırsız ve internetsiz.' : 'Bilgisayardaki ses kurulu değil.';
+  el.textContent = ok ? '✓ Bilgisayardaki ses kurulu: sınırsız ve internetsiz.'
+    : p.auto === 'kuruluyor' ? '⏳ Bilgisayardaki ses kendiliğinden kuruluyor…'
+      : p.auto && p.auto.startsWith('hata') ? `✗ Otomatik kurulum olmadı (${p.auto.slice(6)}). Aşağıdaki düğmeyle tekrar deneyin.` : 'Bilgisayardaki ses kurulu değil.';
   el.className = 'test-line' + (ok ? ' ok' : '');
   $('piper-install').hidden = ok;
 }
