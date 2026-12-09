@@ -292,6 +292,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     if (typeof b.web === 'boolean') out.web = b.web;
     if (typeof b.confirmAlways === 'boolean') out.confirmAlways = b.confirmAlways;
     if (typeof b.homeCity === 'string' && b.homeCity.trim()) out.homeCity = b.homeCity.trim().slice(0, 60);
+    if (out.xiKey || (out.xiVoiceId && out.xiVoiceId !== cfg('xiVoiceId'))) { xiDownUntil = 0; lastXiErr = ''; }
     store.set(out);
     if (out.xiKey) ensureVoice().catch((err) => console.error('Ses otomatik seçilemedi:', err.message));
     res.json({ ok: true });
@@ -680,16 +681,40 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       body: JSON.stringify({ new_name: `Jarvis - ${name}`.slice(0, 60) }),
     });
     if (!r.ok) {
-      const detail = (await r.text().catch(() => '')).slice(0, 200);
-      console.error('ElevenLabs ses ekleme hatası', r.status, detail);
-      // Ses zaten hesaptaysa aynı kimlikle kullanılabilir.
-      if (r.status === 400 && /already/i.test(detail)) return id;
-      throw new Error(r.status === 403 || r.status === 401
-        ? 'Bu ElevenLabs anahtarının ses ekleme izni yok (anahtarı oluştururken "Voices" iznini açın).'
-        : xiErrorMessage(r.status));
+      const body = (await r.text().catch(() => '')).slice(0, 600);
+      console.error('ElevenLabs ses ekleme hatası', r.status, body.slice(0, 200));
+      throw new Error(xiAddError(r.status, body));
     }
     const j = await r.json().catch(() => ({}));
     return typeof j.voice_id === 'string' ? j.voice_id : id;
+  }
+
+  // ElevenLabs'in ses ekleme hatasını anlaşılır Türkçeye çevirir (asıl nedeni de gösterir).
+  function xiAddError(status, body) {
+    let code = '';
+    let msg = '';
+    try {
+      const j = JSON.parse(body || '{}');
+      const d = j.detail || j;
+      code = String((d && (d.status || d.code)) || '');
+      msg = String((d && d.message) || (typeof j.detail === 'string' ? j.detail : '') || '');
+    } catch { msg = body; }
+    const t = `${code} ${msg}`.toLowerCase();
+    const raw = msg ? ` (ElevenLabs: ${msg.slice(0, 160)})` : '';
+    if (/voice_limit|maximum amount|limit of .*voices|too many voices|slots?/.test(t)) return 'Hesabınızdaki özel ses yeri dolu. ElevenLabs → My Voices bölümünden kullanmadığınız bir sesi silin, sonra yeniden deneyin.' + raw;
+    if (/free|subscription|upgrade|paid|tier|plan/.test(t) || status === 402) return 'Bu kütüphane sesi ücretsiz planda API ile kullanılamıyor. Aşağıdaki listeden "(hazır ses)" yazan seslerden birini seçin; onlar ücretsizde çalışır.' + raw;
+    if (/missing_permissions|permission/.test(t) || status === 401 || status === 403) return 'ElevenLabs anahtarında "Voices" yazma izni yok. elevenlabs.io → API Keys → anahtarı düzenleyip Voices iznini "Write"/"Access" yapın (ya da yeni anahtar oluşturun).' + raw;
+    if (/not.?found|voice_not_found/.test(t) || status === 404) return 'Bu ses ElevenLabs kütüphanesinde artık yok; başka bir ses seçin.' + raw;
+    if (/unusual|detected/.test(t)) return 'ElevenLabs bu bağlantıyı (VPN/proxy) şüpheli buldu; VPN\'i kapatıp yeniden deneyin.' + raw;
+    return `Ses eklenemedi (HTTP ${status}).` + raw;
+  }
+
+  // Ses hesapta zaten var mı? (aynı ses daha önce eklendiyse yeniden eklemeye gerek yok)
+  async function findMyVoice(id, name) {
+    try {
+      const mine = (await xiGet('/v1/voices')).voices || [];
+      return mine.find((v) => v.voice_id === id || (v.sharing && v.sharing.original_voice_id === id) || String(v.name || '') === `Jarvis - ${name}`.slice(0, 60)) || null;
+    } catch { return null; }
   }
 
   // Kayıtlı ses hesapta yoksa: Türkçe kütüphane sesini ekle; olmazsa hazır seslerden birini seç.
@@ -749,11 +774,37 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     }
     try {
       const name = typeof b.name === 'string' ? b.name.slice(0, 60) : 'Ses';
-      const id = await addLibraryVoice(b.owner, b.id, name);
+      const have = await findMyVoice(b.id, name);
+      const id = have ? have.voice_id : await addLibraryVoice(b.owner, b.id, name);
       store.set({ xiVoiceId: id, xiVoiceName: name });
+      xiDownUntil = 0;
+      lastXiErr = '';
       res.json({ ok: true, voiceId: id, voiceName: name });
     } catch (err) {
       res.status(502).json({ message: err.message });
+    }
+  });
+
+  // Ses kimliğiyle (Voice ID) ekleme: ElevenLabs'te beğendiğiniz sesin kimliğini yapıştırın.
+  app.post('/api/xi/voice-id', async (req, res) => {
+    if (!cfg('xiKey')) return res.status(400).json({ message: 'Önce ElevenLabs anahtarını kaydedin.' });
+    const id = String((req.body || {}).id || '').trim().replace(/^.*[/=]([A-Za-z0-9]{20})\b.*$/, '$1');
+    if (!/^[A-Za-z0-9]{20}$/.test(id)) return res.status(400).json({ message: 'Ses kimliği 20 harf/rakamdan oluşur (ör. pNInz6obpgDQGcFmaJgB). ElevenLabs\'te sesin yanındaki "ID" düğmesiyle kopyalayın.' });
+    try {
+      const r = await fetch(`${XI_BASE}/v1/voices/${encodeURIComponent(id)}`, { headers: { 'xi-api-key': cfg('xiKey') } });
+      if (r.ok) {
+        const v = await r.json().catch(() => ({}));
+        const name = String(v.name || 'Ses').slice(0, 60);
+        store.set({ xiVoiceId: id, xiVoiceName: name });
+        xiDownUntil = 0;
+        lastXiErr = '';
+        return res.json({ ok: true, voiceId: id, voiceName: name });
+      }
+      const body = await r.text().catch(() => '');
+      if (r.status === 404 || r.status === 400) return res.status(404).json({ message: 'Bu ses hesabınızda yok. ElevenLabs\'te sesi açıp "Add to my voices" (Seslerime ekle) deyin, sonra kimliği yeniden yapıştırın; ya da "Türkçe ses önerileri"nden ekleyin.' });
+      return res.status(502).json({ message: xiAddError(r.status, body) });
+    } catch {
+      return res.status(504).json({ message: "ElevenLabs'e bağlanılamadı." });
     }
   });
 
@@ -830,7 +881,9 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     const voice = typeof b.voiceId === 'string' && b.voiceId.trim() ? b.voiceId.trim() : cfg('xiVoiceId');
     const text = typeof b.text === 'string' ? b.text.trim() : '';
     if (!text || text.length > 1000) return res.status(400).json({ error: 'bad_request', message: 'Geçersiz metin.' });
-    if (!key || !voice || cfg('ttsEngine') === 'free' || cfg('ttsEngine') === 'piper' || (Date.now() < xiDownUntil && !b.voiceId)) return freeTtsReply(res, text);
+    if (b.voiceId && !key) return res.status(400).json({ error: 'tts_upstream', kind: 'key', message: 'Önce ElevenLabs anahtarını kaydedin.' });
+    // Ses önizlemesi (voiceId) her zaman ElevenLabs ile yapılır; seçilen motor ne olursa olsun
+    if (!b.voiceId && (!key || !voice || cfg('ttsEngine') === 'free' || cfg('ttsEngine') === 'piper' || Date.now() < xiDownUntil)) return freeTtsReply(res, text);
     // ElevenLabs kalıcı hata verirse ücretsiz sese geç (kota bitti, anahtar geçersiz…)
     const xiFail = (prob) => {
       if (b.voiceId) return res.status(502).json({ error: 'tts_upstream', kind: prob.kind, message: prob.message }); // ses önizlemesi

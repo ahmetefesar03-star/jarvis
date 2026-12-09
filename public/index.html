@@ -393,7 +393,12 @@
         <button id="set-voice-test" type="button" class="wide">3) ▶ Sesi dene</button>
         <button id="set-xi-lib" type="button" class="wide">Türkçe ses önerileri (ElevenLabs kütüphanesi)</button>
         <div id="xi-lib" class="xi-lib"></div>
-        <p class="help">İstediğiniz ses listede yoksa: ElevenLabs'te o sesi açın → <b>Add to my voices</b> (Seslerime ekle) → buraya dönüp 1. adıma tekrar basın.</p>
+        <p id="xi-line" class="test-line"></p>
+        <label class="field">Ses kimliğiyle ekle (Voice ID)
+          <input id="set-xi-voiceid" type="text" autocomplete="off" spellcheck="false" maxlength="200" placeholder="ör. pNInz6obpgDQGcFmaJgB">
+        </label>
+        <button id="set-xi-voiceid-add" type="button" class="wide">Bu sesi kullan</button>
+        <p class="help">İstediğiniz ses listede yoksa: ElevenLabs'te o sesi açın → <b>Add to my voices</b> (Seslerime ekle) → sesin yanındaki <b>ID</b> düğmesiyle kimliği kopyalayıp yukarıya yapıştırın. Ücretsiz planda yalnızca "(hazır ses)" yazan sesler ve hesabınıza eklediğiniz sesler çalışır.</p>
         <label class="field">Ses modeli
           <select id="set-xi-model">
             <option value="eleven_flash_v2_5">Flash 2.5: hızlı (önerilen)</option>

@@ -48,6 +48,9 @@ const NO_STT_MSG = 'Konuşarak kullanmak için sağ üstteki AYARLAR\'dan Eleven
 const speaker = new Speaker();
 let state = 'uyku';
 let session = 0;        // her iptalde artar; eski işlerin sonuçları yok sayılır
+let sceneOwner = -1;    // ekrandaki görseli hangi tur açtı (tur bitince o kapatır)
+// Konuşma bitince görsel kısa süre sonra kapanır (bu arada yeni bir tur yeni görsel açtıysa dokunulmaz)
+function clearSceneSoon(turn) { setTimeout(() => { if (sceneOwner === turn) { scene.clear(); sceneOwner = -1; } }, 1500); }
 let chatAbort = null;
 
 // ---------- Küre ----------
@@ -79,7 +82,37 @@ window.asistan = { get state() { return state; } }; // konsoldan inceleme için
 
 // ---------- Altyazı ----------
 function setYou(text) { youEl.textContent = text ? `Siz: ${text}` : ''; }
-function setBot(text) { botEl.textContent = text ? `Jarvis: ${text}` : ''; }
+function setBot(text) { stopReveal(); botEl.textContent = text ? `Jarvis: ${text}` : ''; }
+
+// Yazı sesle birlikte akar: her parça okunmaya başlayınca, okunma süresi boyunca harf harf ekrana gelir.
+const reveal = { done: '', cur: '', shown: 0, t0: 0, ms: 0, raf: 0 };
+function stopReveal() { cancelAnimationFrame(reveal.raf); reveal.raf = 0; Object.assign(reveal, { done: '', cur: '', shown: 0 }); }
+function revealDraw() {
+  const r = reveal;
+  const k = r.ms > 0 ? Math.min(1, (performance.now() - r.t0) / r.ms) : 1;
+  r.shown = Math.max(r.shown, Math.round(r.cur.length * k));
+  const t = (r.done + r.cur.slice(0, r.shown)).replace(/\s+/g, ' ').trim();
+  botEl.textContent = t ? `Jarvis: ${t}` : '';
+  r.raf = k < 1 ? requestAnimationFrame(revealDraw) : 0;
+}
+function revealPush(text, sec) {
+  const r = reveal;
+  r.done += r.cur; // önceki parça bitmediyse hemen tamamlanır
+  r.cur = text;
+  r.shown = 0;
+  r.t0 = performance.now();
+  r.ms = Math.max(0, (sec || 0) * 1000 * 0.92);
+  cancelAnimationFrame(r.raf);
+  revealDraw();
+}
+function revealFinish(full) {
+  cancelAnimationFrame(reveal.raf);
+  reveal.raf = 0;
+  const t = (full != null ? full : reveal.done + reveal.cur).replace(/\s+/g, ' ').trim();
+  reveal.done = full != null ? full : reveal.done + reveal.cur;
+  reveal.cur = '';
+  botEl.textContent = t ? `Jarvis: ${t}` : '';
+}
 function setActivity(text) { activityEl.textContent = text || ''; }
 function showNotice(text) {
   noticeEl.textContent = text || '';
@@ -249,10 +282,12 @@ async function wake() {
   const done = speaker.begin();
   speaker.onStart = null;
   speaker.onIdle = null;
-  speaker.mark(() => { if (my === session) scene.show({ tip: 'ikon', ikon: g.ikon, baslik: g.baslik }); });
+  speaker.onSay = null;
+  speaker.mark(() => { if (my === session) { sceneOwner = my; scene.show({ tip: 'ikon', ikon: g.ikon, baslik: g.baslik }); } });
   speaker.push(g.metin);
   speaker.end();
   await done;
+  clearSceneSoon(my);
   if (my === session) listenTurn();
 }
 
@@ -344,14 +379,15 @@ async function handleUserText(text, my) {
   const spoken = speaker.begin();
   speaker.onStart = () => { if (my === session) setState('konusuyor'); };
   speaker.onIdle = () => { if (my === session && !turnDone) setState('dusunuyor'); };
+  speaker.onSay = (t, sec) => { if (my === session) revealPush(t, sec); };
+  let visualTurn = false;
 
   let shown = '';
   const onEvent = (ev) => {
     if (my !== session) return;
     switch (ev.t) {
       case 'text':
-        shown += ev.v;
-        setBot(shown.trim());
+        shown += ev.v; // ekrana, sesle birlikte speaker.onSay yazar
         speaker.push(ev.v);
         break;
       case 'status':
@@ -371,12 +407,12 @@ async function handleUserText(text, my) {
         break;
       case 'visual': {
         const v = ev.v;
-        speaker.mark(() => { if (my === session) scene.show(v); }); // ilgili cümle okunurken göster
+        visualTurn = true;
+        speaker.mark(() => { if (my === session) { sceneOwner = my; scene.show(v); } }); // ilgili cümle okunurken göster
         break;
       }
       case 'error':
         shown += (shown ? ' ' : '') + ev.v;
-        setBot(shown.trim());
         speaker.push(' ' + ev.v + ' ');
         break;
       default:
@@ -409,8 +445,8 @@ async function handleUserText(text, my) {
     if (my !== session || err.name === 'AbortError') return;
     const msg = err instanceof ChatError ? err.message : 'Bağlantı kesildi.';
     console.error(err);
-    setBot(msg);
-    speaker.push(msg);
+    shown += (shown ? ' ' : '') + msg;
+    speaker.push(' ' + msg + ' ');
   }
   if (my !== session) return;
   turnDone = true;
@@ -420,6 +456,9 @@ async function handleUserText(text, my) {
   speaker.end();
   await spoken;
   if (my !== session) return;
+  revealFinish(shown); // ses bitti: yazının tamamı ekranda
+  // Sohbet bitti: ekrandaki görsel (kart, liste, grafik…) kısa süre sonra kapanır
+  if (visualTurn) clearSceneSoon(my);
   listenTurn(); // takip sorusu için dinle
 }
 
@@ -1071,8 +1110,31 @@ async function saveSettings() {
 
 async function withBusy(btn, fn) {
   btn.disabled = true;
-  try { await fn(); } catch (err) { settingsMessage(err.message, 'err'); } finally { btn.disabled = false; }
+  try { await fn(); } catch (err) {
+    settingsMessage(err.message, 'err');
+    // ElevenLabs bölümündeki hatalar o bölümün içinde de gösterilsin (ayarların altına inmeden görülsün)
+    if (btn.closest && btn.closest('section') && btn.closest('section').querySelector('#xi-line')) xiMsg('✗ ' + err.message, 'err');
+  } finally { btn.disabled = false; }
 }
+function xiMsg(text, kind) {
+  const el = $('xi-line');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'test-line' + (kind ? ' ' + kind : '');
+}
+$('set-xi-voiceid-add').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  const id = $('set-xi-voiceid').value.trim();
+  if (!id) throw new Error('Önce ses kimliğini (Voice ID) yapıştırın.');
+  if (setXiKey.value.trim()) await saveSettings();
+  xiMsg('⏳ Ses kontrol ediliyor…');
+  const res = await postJson('/api/xi/voice-id', { id });
+  setVoiceOptions([], res.voiceId, res.voiceName);
+  $('set-xi-voiceid').value = '';
+  await saveSettings();
+  xiMsg(`✓ Jarvis artık "${res.voiceName}" sesiyle konuşacak. "Sesi dene" ile dinleyin.`, 'ok');
+  settingsMessage('');
+  refreshXiStatus();
+}));
 
 $('set-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
   const lineC = $('test-claude');
@@ -1132,6 +1194,7 @@ $('set-xi-lib').addEventListener('click', (e) => withBusy(e.currentTarget, async
       row.classList.add('sel');
       await checkSetup();
       settingsMessage(`Jarvis artık "${res.voiceName}" sesiyle konuşacak ✓`, 'ok');
+      xiMsg(`✓ Jarvis artık "${res.voiceName}" sesiyle konuşacak.`, 'ok');
     }));
     row.append(name, play, use);
     xiLib.append(row);

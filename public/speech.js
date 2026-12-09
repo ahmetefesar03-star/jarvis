@@ -178,6 +178,7 @@ export class Speaker {
     this.onStart = null;
     this.onIdle = null;   // cevap sürerken okunacak cümle kalmadığında
     this.onError = null;  // ElevenLabs hatası (tarayıcı sesine geçilir)
+    this.onSay = null;    // (metin, saniye): bir parça okunmaya başladığında; ekrandaki yazı sesle birlikte akar
     this._resolveDone = null;
     // ElevenLabs modu
     this.xi = false;
@@ -286,10 +287,11 @@ export class Speaker {
       const m = this.buffer.match(/[.!?…]+["'”’)\]]*\s+|\n+/);
       let cut = -1;
       if (m) cut = m.index + m[0].length;
-      else if (this.pending === 0 && !this.speaking && this.buffer.length > 70) {
-        // İlk parça: uzun cümlenin bitmesini beklemeden virgülden başla (Jarvis daha çabuk konuşmaya başlar).
+      else if (this.pending === 0 && !this.speaking && this.buffer.length > 45) {
+        // İlk parça: uzun cümlenin bitmesini beklemeden virgülden (yoksa boşluktan) başla: Jarvis daha çabuk konuşur.
         const i = this.buffer.lastIndexOf(', ');
-        if (i > 40) cut = i + 2;
+        if (i > 20) cut = i + 2;
+        else if (this.buffer.length > 90) { const j = this.buffer.lastIndexOf(' ', 80); if (j > 30) cut = j + 1; }
       }
       if (cut < 0 && this.buffer.length > 220) {
         // Noktalama yoksa uzun parçayı virgül/boşluktan böl.
@@ -338,10 +340,16 @@ export class Speaker {
 
   _speak(raw) {
     const text = raw.replace(/[*_#`>|~]/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!/[\p{L}\p{N}]/u.test(text)) return;
+    // Okunmayan parçalar (yalnızca işaret) bir sonraki cümleyle birlikte ekrana yazılır
+    if (!/[\p{L}\p{N}]/u.test(text)) { this.marks.push(() => this._say(raw, 0)); return; }
     const marks = this.marks.splice(0);
+    marks.say = raw;
     if (this.xi) return this._speakXi(text, marks);
     this._speakBrowser(text, marks);
+  }
+
+  _say(raw, sec) {
+    if (this.onSay) { try { this.onSay(raw, sec); } catch (err) { console.warn(err); } }
   }
 
   // ---------- ElevenLabs: cümleler hemen indirilmeye başlar, sırayla çalınır ----------
@@ -403,12 +411,15 @@ export class Speaker {
     this.speaking = true;
     if (this.onStart) this.onStart();
     fireAll(item.marks);
+    if (item.marks.say != null) this._say(item.marks.say, buf.duration);
     src.start();
   }
 
   // ---------- Tarayıcı sesi ----------
   _speakBrowser(text, marks = []) {
-    if (!this.supported) { fireAll(marks); return; }
+    const say = marks.say;
+    const sayNow = () => { if (say != null && !marks.said) { marks.said = true; this._say(say, text.length / 14); } };
+    if (!this.supported) { fireAll(marks); sayNow(); return; }
 
     let u;
     try {
@@ -418,7 +429,7 @@ export class Speaker {
       if (this.voice) u.voice = this.voice;
     } catch (err) {
       console.warn('Seslendirme ayarlanamadı:', err);
-      if (!u) { fireAll(marks); return; }
+      if (!u) { fireAll(marks); sayNow(); return; }
     }
     this.pending++;
 
@@ -427,6 +438,7 @@ export class Speaker {
       if (finished) return;
       finished = true;
       fireAll(marks.splice(0)); // okunmadan biten cümlenin görseli de gösterilsin
+      sayNow();
       clearTimeout(watchdog);
       this.pending = Math.max(0, this.pending - 1);
       if (this.pending === 0) this.speaking = false;
@@ -439,6 +451,7 @@ export class Speaker {
       this.speaking = true;
       if (this.onStart) this.onStart();
       fireAll(marks.splice(0));
+      sayNow();
     };
     u.onend = finish;
     u.onerror = finish;
