@@ -286,13 +286,25 @@
         <h3>Beyin <span class="sub2">(bedava ve sınırsız seçenek var)</span></h3>
         <label class="field">Jarvis kimle düşünsün?
           <select id="set-brain">
-            <option value="bulut">⭐ Bedava, hızlı ve akıllı: Groq / Gemini (sınır dolarsa bilgisayardaki beyin)</option>
+            <option value="bulut">⭐ Bulut beyni: Abacus / Groq / Gemini (biri olmazsa diğeri, en son bilgisayardaki beyin)</option>
             <option value="karma">🆓 Bedava (bilgisayarımda) · "Claude'a sor" dersem Claude</option>
             <option value="yerel">🆓 Yalnızca bedava (hiç kredi harcama)</option>
             <option value="claude">Claude (ücretli) · kredi biterse bedavaya geç</option>
           </select>
         </label>
         <div class="cloud-box">
+          <label class="field">🧠 Abacus AI anahtarı (ChatLLM aboneliğiniz varsa: GPT, Claude, Gemini… tek anahtarla)
+            <input id="set-abacus-key" type="password" autocomplete="off" spellcheck="false" placeholder="Abacus RouteLLM API anahtarı">
+          </label>
+          <p class="help">1) Aşağıdaki düğmeye basın → Abacus hesabınızla girin → <b>RouteLLM API</b> sayfasında anahtarı oluşturup kopyalayın → buraya yapıştırın. 2) "Abacus'u dene"ye basın. Anahtar varsa Jarvis önce Abacus ile konuşur; olmazsa Groq/Gemini devralır.</p>
+          <button id="abacus-get" type="button" class="wide">Abacus anahtarını al (abacus.ai)</button>
+          <label class="field">Abacus modeli
+            <select id="set-abacus-model"><option value="">Otomatik (hızlı ve akıllı olan seçilir)</option></select>
+          </label>
+          <button id="abacus-test" type="button" class="wide">▶ Abacus'u kaydet ve dene</button>
+          <p id="abacus-line" class="test-line"></p>
+          <div id="abacus-results" class="cloud-results" hidden></div>
+          <hr class="cloud-sep">
           <label class="field">⚡ Groq anahtarı (en hızlısı, ücretsiz, kart gerekmez)
             <input id="set-groq-key" type="password" autocomplete="off" spellcheck="false" placeholder="gsk_...">
           </label>

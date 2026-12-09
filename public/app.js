@@ -850,6 +850,48 @@ $('piper-install').addEventListener('click', (e) => withBusy(e.currentTarget, as
   }
 }));
 $('groq-get').addEventListener('click', () => window.open('https://console.groq.com/keys', '_blank'));
+$('abacus-get').addEventListener('click', () => window.open('https://abacus.ai/app/route-llm-apis', '_blank'));
+function fillAbacusModels(models, chosen) {
+  const sel = $('set-abacus-model');
+  const list = [...new Set([...(models || []), chosen].filter(Boolean))];
+  sel.replaceChildren(Object.assign(document.createElement('option'), { value: '', textContent: 'Otomatik (hızlı ve akıllı olan seçilir)' }),
+    ...list.map((m) => Object.assign(document.createElement('option'), { value: m, textContent: m })));
+  sel.value = chosen || '';
+}
+$('set-abacus-model').addEventListener('change', () => { saveSettings().catch(() => {}); });
+$('abacus-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  const el = $('abacus-line');
+  if ($('set-abacus-key').value.trim()) {
+    try { await saveSettings(); } catch (err) { el.textContent = '✗ ' + err.message; el.className = 'test-line err'; return; }
+  } else if (!$('set-abacus-key').placeholder.startsWith('Kayıtlı')) {
+    el.textContent = '✗ Önce anahtarı kutuya yapıştırın (abacus.ai → RouteLLM API → anahtarı kopyala).';
+    el.className = 'test-line err';
+    return;
+  } else await saveSettings();
+  el.textContent = '⏳ Abacus modelleri aynı anda deneniyor…';
+  el.className = 'test-line';
+  const box = $('abacus-results');
+  box.hidden = true;
+  const j = await (await fetch('/api/abacus/test', JSON_POST)).json();
+  const best = j.ok && j.results.find((r) => r.model === j.model);
+  el.textContent = j.ok ? `✓ Konuşacak model: ${j.model} · ${best ? best.sn : '?'} sn: "${best ? best.text : ''}"` : `✗ ${j.message || 'Abacus cevap vermedi.'}`;
+  el.className = 'test-line ' + (j.ok ? 'ok' : 'err');
+  if (Array.isArray(j.models) && j.models.length) fillAbacusModels(j.models, $('set-abacus-model').value);
+  if (Array.isArray(j.results)) {
+    box.replaceChildren(...j.results.map((r) => {
+      const row = document.createElement('div');
+      row.className = r.ok ? 'ok' : 'err';
+      const b = document.createElement('b');
+      b.textContent = `${r.ok ? '✓' : '✗'} ${r.model}`;
+      const sp = document.createElement('span');
+      sp.textContent = r.ok ? `${r.sn} sn` : r.err;
+      row.append(b, sp);
+      return row;
+    }));
+    box.hidden = false;
+  }
+  if (j.ok) { speaker.announce(best ? best.text : 'Abacus hazır efendim.'); $('set-brain').value = 'bulut'; saveSettings().catch(() => {}); }
+}));
 $('groq-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
   const el = $('groq-line');
   if ($('set-groq-key').value.trim()) {
@@ -944,6 +986,11 @@ async function openSettings() {
     $('set-free-voice').value = st.freeVoice || 'tr-TR-AhmetNeural';
     $('set-piper-voice').value = st.piperVoice || 'tr_TR-fahrettin-medium';
     showPiper(st.piper);
+    $('set-abacus-key').value = '';
+    $('set-abacus-key').placeholder = st.abacusKeySet ? `Kayıtlı (${st.abacusKeyHint}). Değiştirmek için yenisini yapıştırın` : 'Abacus RouteLLM API anahtarı';
+    fillAbacusModels(st.abacusModels, st.abacusModel);
+    $('abacus-line').textContent = st.abacusKeySet ? `Model: ${st.abacusModel || st.abacusLast || 'ilk soruda otomatik seçilecek'}` + (st.abacusErr ? ` · Son hata: ${st.abacusErr}` : '') : '';
+    $('abacus-line').className = 'test-line' + (st.abacusErr ? ' err' : st.abacusKeySet ? ' ok' : '');
     $('set-groq-key').value = '';
     $('set-groq-key').placeholder = st.groqKeySet ? `Kayıtlı (${st.groqKeyHint}). Değiştirmek için yenisini yapıştırın` : 'gsk_...';
     $('groq-line').textContent = st.groqKeySet ? `Model: ${st.groqModel || 'ilk soruda otomatik seçilecek'}` + (st.groqErr ? ` · Son hata: ${st.groqErr}` : '') : '';
@@ -983,6 +1030,8 @@ async function saveSettings() {
     brain: $('set-brain').value,
     cloudKey: $('set-cloud-key').value.trim() || undefined,
     groqKey: $('set-groq-key').value.trim() || undefined,
+    abacusKey: $('set-abacus-key').value.trim() || undefined,
+    abacusModel: $('set-abacus-model').value,
     ttsEngine: $('set-tts-engine').value,
     freeVoice: $('set-free-voice').value,
     piperVoice: $('set-piper-voice').value,
@@ -1001,6 +1050,11 @@ async function saveSettings() {
   if (body.xiKey) setXiKey.placeholder = `Kayıtlı (…${body.xiKey.slice(-4)})`;
   setClaudeKey.value = '';
   setXiKey.value = '';
+  if (body.abacusKey) {
+    $('set-abacus-key').value = '';
+    $('set-abacus-key').placeholder = 'Kayıtlı';
+    $('set-brain').value = 'bulut';
+  }
   if (body.groqKey || /^gsk_/.test(body.claudeKey || '') || /^gsk_/.test(body.cloudKey || '')) {
     $('set-groq-key').value = '';
     $('set-groq-key').placeholder = 'Kayıtlı';
@@ -1170,7 +1224,7 @@ if (IS_APP) {
     if (!h) return;
     const ls = await fetch('/api/local/status').then((r) => r.json()).catch(() => null);
     const localOk = ls && ls.modelReady;
-    if (h.brain === 'claude' ? !(h.keysConfigured && h.keysConfigured.claude) : h.brain === 'bulut' ? !h.cloudKey && !h.groqKey && !localOk : !localOk) openSettings();
+    if (h.brain === 'claude' ? !(h.keysConfigured && h.keysConfigured.claude) : h.brain === 'bulut' ? !h.cloudKey && !h.groqKey && !h.abacusKey && !localOk : !localOk) openSettings();
   });
 }
 
@@ -1267,8 +1321,8 @@ function updateIndicators(health) {
     if (health.brain === 'claude') {
       setIndicator('ind-brain', health.keysConfigured && health.keysConfigured.claude, health.keysConfigured && health.keysConfigured.claude ? name : 'ANAHTAR YOK');
     } else {
-      setIndicator('ind-brain', health.brain !== 'bulut' || health.cloudKey || health.groqKey,
-        health.brain === 'bulut' ? (health.groqKey && health.cloudKey ? 'GROQ+GEMİNİ' : health.groqKey ? 'GROQ' : health.cloudKey ? 'GEMİNİ' : 'ANAHTAR YOK') : health.brain === 'yerel' ? 'BEDAVA' : 'BEDAVA+CLAUDE');
+      setIndicator('ind-brain', health.brain !== 'bulut' || health.cloudKey || health.groqKey || health.abacusKey,
+        health.brain === 'bulut' ? (health.abacusKey ? 'ABACUS' : health.groqKey && health.cloudKey ? 'GROQ+GEMİNİ' : health.groqKey ? 'GROQ' : health.cloudKey ? 'GEMİNİ' : 'ANAHTAR YOK') : health.brain === 'yerel' ? 'BEDAVA' : 'BEDAVA+CLAUDE');
     }
   }
 }

@@ -17,6 +17,7 @@ const data = require('./data-tools');
 const local = require('./local-brain');
 const cloud = require('./cloud-brain');
 const groq = require('./groq-brain');
+const abacus = require('./abacus-brain');
 const freeTts = require('./free-tts');
 const piperTts = require('./piper-tts');
 const phone = require('./phone');
@@ -171,6 +172,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       localModel: cfg('localModel'),
       cloudKey: Boolean(cfg('cloudKey')),
       groqKey: Boolean(cfg('groqKey')),
+      abacusKey: Boolean(cfg('abacusKey')),
       web: cfg('web'),
       tts: ttsReady(),
       stt: Boolean(cfg('xiKey') || cfg('groqKey')),
@@ -207,6 +209,12 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       groqKeyHint: hint('groqKey'),
       groqModel: cfg('groqModel'),
       groqErr: lastGroqErr,
+      abacusKeySet: Boolean(cfg('abacusKey')),
+      abacusKeyHint: hint('abacusKey'),
+      abacusModel: cfg('abacusModel'),
+      abacusLast,
+      abacusModels: abacusList || [],
+      abacusErr: lastAbacusErr,
       web: cfg('web'),
       confirmAlways: cfg('confirmAlways'),
       homeCity: cfg('homeCity'),
@@ -231,6 +239,21 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       out.groqModel = '';
       groqDownUntil = 0;
       groqList = null;
+    }
+    // Abacus AI anahtarı
+    if (typeof b.abacusKey === 'string' && b.abacusKey.trim()) {
+      const v = b.abacusKey.trim().replace(/^["'`]+|["'`]+$/g, '').replace(/^(Bearer\s+|ABACUS(AI)?_API_KEY\s*=\s*)/i, '').trim();
+      if (/^(gsk_|AIza|sk-ant-)/.test(v)) return res.status(400).json({ message: 'Bu bir Abacus anahtarı değil (Groq, Gemini ya da Claude anahtarına benziyor). Abacus anahtarını abacus.ai/app/route-llm-apis sayfasından alın.', field: 'abacusKey' });
+      if (v.length < 16 || v.length > 300 || /\s/.test(v)) return res.status(400).json({ message: 'Abacus anahtarı eksik ya da bozuk görünüyor: abacus.ai/app/route-llm-apis sayfasındaki anahtarın tamamını kopyalayın.', field: 'abacusKey' });
+      out.abacusKey = v;
+      abacusDownUntil = 0;
+      abacusList = null;
+      abacusLast = '';
+      abacusSkip.clear();
+    }
+    if (typeof b.abacusModel === 'string' && /^[\w.\/:-]{0,100}$/.test(b.abacusModel)) {
+      if (b.abacusModel !== cfg('abacusModel')) abacusSkip.delete(b.abacusModel);
+      out.abacusModel = b.abacusModel;
     }
     for (const k of ['claudeKey', 'xiKey']) {
       if (typeof b[k] === 'string' && /^\s*["']?AIza/.test(b[k])) {
@@ -1187,6 +1210,48 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     throw lastErr;
   }
 
+  // ---------- Abacus AI (tek anahtarla GPT / Claude / Gemini…) ----------
+  let abacusDownUntil = 0;
+  let abacusList = null;
+  let abacusLast = ''; // en son çalışan model (otomatik seçimde)
+  let lastAbacusErr = '';
+  const abacusSkip = new Map();
+  async function abacusCall(opts) {
+    const key = cfg('abacusKey');
+    if (!abacusList) abacusList = await abacus.listModels(key);
+    const hasImg = opts.messages.some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === 'image_url'));
+    const now = Date.now();
+    let pool = abacusList.filter((m) => !(abacusSkip.get(m) > now));
+    if (hasImg) pool = [...pool.filter((m) => abacus.VISION.test(m)), ...pool.filter((m) => !abacus.VISION.test(m))];
+    const chosen = cfg('abacusModel'); // kullanıcının seçtiği model her zaman önce denenir
+    for (const m of [abacusLast, chosen]) if (m && !(abacusSkip.get(m) > now) && (!hasImg || abacus.VISION.test(m))) pool = [m, ...pool.filter((x) => x !== m)];
+    if (!pool.length) { abacusSkip.clear(); pool = abacusList.slice(); }
+    let lastErr;
+    let timeouts = 0;
+    for (const model of pool.slice(0, 6)) {
+      if (timeouts >= 2) break;
+      if (opts.signal && opts.signal.aborted) throw new AbortedError();
+      try {
+        const msg = await abacus.chatOnce({ ...opts, key, model });
+        if (!hasImg) abacusLast = model;
+        lastAbacusErr = '';
+        msg.model = model;
+        return msg;
+      } catch (err) {
+        if (!(err instanceof abacus.GroqError) || err.kind === 'key') { lastAbacusErr = String(err.message); throw err; }
+        lastErr = err;
+        console.error('Abacus denemesi başarısız:', `${model}: ${err.message}`);
+        if (model === abacusLast) abacusLast = '';
+        abacusSkip.set(model, Date.now() + (err.kind === 'quota' ? 5 * 60_000 : err.kind === 'model' ? 3600_000 : 15_000));
+        if (err.timeout) timeouts++;
+        if (err.kind === 'quota' && /kredi|abonelik/.test(err.message)) break; // kredi bittiyse diğer modeller de olmaz
+      }
+    }
+    lastErr = lastErr || new abacus.GroqError('Abacus cevap vermedi.', 'net');
+    lastAbacusErr = lastErr.message;
+    throw lastErr;
+  }
+
   // Beyinleri birlikte çalıştırır: soru hepsine aynı anda gider, ilk cevap vermeye başlayan konuşur,
   // diğerleri hemen durdurulur. Biri hata verirse diğeri devam eder (bekleme olmaz).
   function raceCall(req, entries) {
@@ -1268,7 +1333,7 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
             { name: 'groq', fn: groqCall, delay: hasImg ? 2500 : 0 },
             { name: 'gemini', fn: cloudCall, delay: 0 },
           ]);
-        } else msg = { ...(provider === 'groq' ? await groqCall(req) : await cloudCall(req)), provider };
+        } else msg = { ...(provider === 'abacus' ? await abacusCall(req) : provider === 'groq' ? await groqCall(req) : await cloudCall(req)), provider };
         if (msg.provider === 'gemini') model = msg.model;
         delete msg.model;
         delete msg.provider;
@@ -1520,6 +1585,19 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       }
     };
 
+    const runAbacus = async () => {
+      try {
+        await cloudAgentLoop(emit, ac.signal, imgText, images, 'abacus');
+        conv.lastActive = Date.now();
+        return true;
+      } catch (err) {
+        if (ac.signal.aborted || err instanceof AbortedError || (err && err.name === 'AbortError')) return true;
+        console.error('Abacus hatası:', err && err.message);
+        abacusDownUntil = Date.now() + (err && err.kind === 'key' ? 10 * 60_000 : err && err.kind === 'quota' ? 10 * 60_000 : 20_000);
+        return false; // Groq / Gemini / bilgisayardaki beyin denensin
+      }
+    };
+
     const runMix = async () => {
       try {
         await cloudAgentLoop(emit, ac.signal, imgText, images, 'mix');
@@ -1557,6 +1635,12 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
 
     try {
       if (brain === 'bulut' && !/claude/i.test(text)) {
+        // Abacus anahtarı varsa önce o konuşur (en kaliteli modeller); olmazsa bedava beyinler devralır
+        if (cfg('abacusKey') && Date.now() > abacusDownUntil) {
+          if (await runAbacus()) return;
+          const next = cfg('groqKey') || cfg('cloudKey') ? 'bedava bulut beyni' : 'bilgisayardaki beyin';
+          emit({ t: 'status', v: `⏳ Abacus cevap vermedi${lastAbacusErr ? ` (${lastAbacusErr.replace(/\.$/, '')})` : ''}, ${next} devralıyor` });
+        }
         const groqOk = cfg('groqKey') && Date.now() > groqDownUntil;
         const gemOk = cfg('cloudKey') && Date.now() > cloudDownUntil;
         if (groqOk && gemOk && cfg('brainMix') !== false) { // ikisi birlikte
@@ -1722,6 +1806,35 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
       res.json({ ok: Boolean(text.trim()), sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.replace(/\[\[[\s\S]*?\]\]/g, '').trim().slice(0, 200) || '(boş cevap)' });
     } catch (err) {
       res.json({ ok: false, message: trErr(err) });
+    }
+  });
+  // Abacus: en uygun birkaç model aynı anda denenir, sonuçlar tablo olarak gösterilir.
+  app.post('/api/abacus/test', async (req, res) => {
+    if (!cfg('abacusKey')) return res.json({ ok: false, message: 'Önce Abacus anahtarını girip kaydedin.' });
+    try {
+      abacusList = await abacus.listModels(cfg('abacusKey'));
+      abacusSkip.clear();
+      const chosen = cfg('abacusModel');
+      const cands = [...new Set([chosen, ...abacusList].filter((m) => m && abacusList.includes(m)))].slice(0, 6);
+      const results = await Promise.all(cands.map(async (model) => {
+        const t0 = Date.now();
+        let text = '';
+        try {
+          await abacus.chatOnce({ key: cfg('abacusKey'), model, messages: [{ role: 'user', content: 'Bana Türkçe tek samimi cümleyle merhaba de.' }], signal: AbortSignal.timeout(40_000), onText: (d) => { text += d; } });
+          return { model, ok: Boolean(text.trim()), sn: ((Date.now() - t0) / 1000).toFixed(1), text: text.trim().slice(0, 160) };
+        } catch (err) {
+          if (err && err.kind === 'key') throw err;
+          if (err && err.kind === 'model') abacusSkip.set(model, Date.now() + 3600_000);
+          return { model, ok: false, sn: ((Date.now() - t0) / 1000).toFixed(1), err: trErr(err) };
+        }
+      }));
+      const good = results.find((r) => r.ok);
+      if (good) { abacusLast = chosen && results.find((r) => r.model === chosen && r.ok) ? chosen : good.model; abacusDownUntil = 0; lastAbacusErr = ''; }
+      else lastAbacusErr = (results[0] && results[0].err) || 'Abacus cevap vermedi.';
+      res.json({ ok: Boolean(good), model: good && abacusLast, results, models: abacusList, message: good ? '' : lastAbacusErr });
+    } catch (err) {
+      lastAbacusErr = trErr(err);
+      res.json({ ok: false, message: lastAbacusErr });
     }
   });
   app.post('/api/groq/test', async (req, res) => {

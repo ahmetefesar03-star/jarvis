@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const SECRETS = new Set(['claudeKey', 'xiKey', 'phoneKey', 'cloudKey', 'groqKey']);
+const SECRETS = new Set(['claudeKey', 'xiKey', 'phoneKey', 'cloudKey', 'groqKey', 'abacusKey']);
 
 const DEFAULTS = {
   model: 'claude-opus-5-5',
@@ -22,6 +22,7 @@ const DEFAULTS = {
   freeVoice: 'tr-TR-AhmetNeural', // ücretsiz ses (Edge sinir ağı)
   ttsEngine: 'auto',       // auto: ElevenLabs varsa o, yoksa ücretsiz · free: hep ücretsiz · piper: bilgisayardaki ses
   piperVoice: 'tr_TR-fahrettin-medium',
+  abacusModel: '',         // boşsa en uygun Abacus modeli kendiliğinden seçilir
   groqModel: '',           // boşsa en iyi Groq modeli kendiliğinden seçilir
   cloudModel: '',          // boşsa en iyi Gemini Flash modeli kendiliğinden seçilir
   phone: false,            // telefondan bağlanma (aynı Wi-Fi)
