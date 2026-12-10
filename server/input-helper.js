@@ -6,6 +6,7 @@
 const { spawn } = require('child_process');
 
 const PS = `
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices;
 public static class JIn {
@@ -27,13 +28,17 @@ while (($l = [Console]::In.ReadLine()) -ne $null) {
       'R' { [JIn]::mouse_event(8, 0, 0, 0, $z); [JIn]::mouse_event(16, 0, 0, 0, $z) }
       'W' { [JIn]::mouse_event(0x800, 0, 0, [int]$p[1], $z) }
       'K' { $vk = [byte][int]$p[1]; [JIn]::keybd_event($vk, 0, 0, $z); [JIn]::keybd_event($vk, 0, 2, $z) }
+      'T' { $t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p[1])); [System.Windows.Forms.SendKeys]::SendWait($t) }
       'Q' { $ks = $p[1..($p.Length - 1)] | ForEach-Object { [byte][int]$_ }; foreach ($k in $ks) { [JIn]::keybd_event($k, 0, 0, $z) }; [array]::Reverse($ks); foreach ($k in $ks) { [JIn]::keybd_event($k, 0, 2, $z) } }
     }
   } catch {}
 }
 `;
 
-const KEYS = { F11: 122, LWIN: 91, CTRL: 17, ALT: 18, SHIFT: 16, F4: 115, F: 70, PLUS: 187, MINUS: 189, ZERO: 48, TAB: 9, D: 68, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, PGUP: 33, PGDN: 34, SPACE: 32, ESC: 27, ENTER: 13, VOLUP: 175, VOLDOWN: 174, MUTE: 173, PLAYPAUSE: 179, NEXT: 176, PREV: 177 };
+const KEYS = { F1: 112, F2: 113, F3: 114, F5: 116, F6: 117, F7: 118, F8: 119, F9: 120, F10: 121, F12: 123, BACKSPACE: 8, DELETE: 46, HOME: 36, END: 35, INSERT: 45, PRTSC: 44, CAPS: 20, RWIN: 92, APPS: 93,
+  A: 65, B: 66, C: 67, E: 69, G: 71, H: 72, I: 73, J: 74, K: 75, L: 76, M: 77, N: 78, O: 79, P: 80, Q: 81, R: 82, S: 83, T: 84, U: 85, V: 86, W: 87, X: 88, Y: 89, Z: 90,
+  N1: 49, N2: 50, N3: 51, N4: 52, N5: 53, N6: 54, N7: 55, N8: 56, N9: 57,
+  F11: 122, LWIN: 91, CTRL: 17, ALT: 18, SHIFT: 16, F4: 115, F: 70, PLUS: 187, MINUS: 189, ZERO: 48, TAB: 9, D: 68, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, PGUP: 33, PGDN: 34, SPACE: 32, ESC: 27, ENTER: 13, VOLUP: 175, VOLDOWN: 174, MUTE: 173, PLAYPAUSE: 179, NEXT: 176, PREV: 177 };
 
 let proc = null;
 function ensure() {
@@ -65,6 +70,12 @@ function send(cmd) {
       const ks = (Array.isArray(cmd.keys) ? cmd.keys : []).map((k) => KEYS[k]);
       if (!ks.length || ks.length > 4 || ks.some((k) => !k)) return false;
       line = `Q ${ks.join(' ')}`;
+      break;
+    }
+    case 'text': { // öndeki pencereye yazı yazar (Türkçe karakterler dahil)
+      const t = String(cmd.t || '').slice(0, 2000).replace(/[+^%~(){}[\]]/g, (c) => `{${c}}`).replace(/\r?\n/g, '{ENTER}');
+      if (!t) return false;
+      line = `T ${Buffer.from(t, 'utf8').toString('base64')}`;
       break;
     }
     default: return false;

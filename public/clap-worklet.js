@@ -153,3 +153,29 @@ class ClapDetector extends AudioWorkletProcessor {
 }
 
 registerProcessor('clap-detector', ClapDetector);
+
+// Konuşma tanıma için mikrofonun ham sesini parçalar halinde ana iş parçacığına yollar.
+// Sayfa son ~30 saniyeyi tutar; böylece söz kesildiğinde konuşmanın başı da kayda girer.
+class PcmTap extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.buf = new Float32Array(2048);
+    this.n = 0;
+  }
+
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) {
+      for (let i = 0; i < ch.length; i++) {
+        this.buf[this.n++] = ch[i];
+        if (this.n === this.buf.length) {
+          this.port.postMessage(this.buf.slice(0));
+          this.n = 0;
+        }
+      }
+    }
+    return true;
+  }
+}
+
+registerProcessor('pcm-tap', PcmTap);

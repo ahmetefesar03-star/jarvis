@@ -130,7 +130,23 @@ function openConfirm(ev) {
   confirmNo.focus();
   clearTimeout(confirmTimer);
   confirmTimer = setTimeout(() => closeConfirm(), (ev.timeoutSec || 60) * 1000);
-  speaker.announce('Bu işlem için onayınız gerekiyor.');
+  speaker.announce('Onaylıyor musunuz efendim? Evet ya da hayır deyin.');
+  listenConfirm(ev.id);
+}
+// Onay sesle de verilebilir: "evet / onayla / yap" ya da "hayır / iptal / vazgeç".
+const YES_RE = /(?<!\p{L})(evet|onayla\p{L}*|onaylı\p{L}*|tamam|yap|yapabilirsin|olur|kabul|devam|aynen|eyvallah|tabii|tabi)(?!\p{L})/iu;
+const NO_RE = /(?<!\p{L})(hayır|hayir|iptal|vazgeç\p{L}*|dur|durdur|yapma|istemiyorum|reddet\p{L}*|olmaz|sakın)(?!\p{L})/iu;
+async function listenConfirm(id) {
+  if (micOff || !recognizer.supported) return;
+  await new Promise((r) => setTimeout(r, 2200)); // "Onaylıyor musunuz" bitsin
+  for (let i = 0; i < 3 && confirmId === id; i++) {
+    let heard = '';
+    try { heard = await recognizer.listen(null, { base: idleBase }); } catch { return; }
+    if (confirmId !== id) return;
+    heard = String(heard || '').toLocaleLowerCase('tr-TR');
+    if (NO_RE.test(heard)) { answerConfirm(false); return; }
+    if (YES_RE.test(heard)) { answerConfirm(true); return; }
+  }
 }
 function closeConfirm(id) {
   if (id && id !== confirmId) return;
@@ -426,6 +442,7 @@ async function handleUserText(text, my) {
     let images = takeAttachments();
     let sendText = text;
     let autoImg = false;
+    let camShot = false;
     if (!images.length && liveStream) { // canlı kamera açıkken her mesajda güncel kare gider
       const shot = await liveFrame().catch(() => null);
       if (shot) { images = [shot]; autoImg = true; sendText = text + '\n(Canlı kamera açık: ekteki görüntü şu anki kamera karesi.)'; }
@@ -433,14 +450,14 @@ async function handleUserText(text, my) {
       setActivity('🎥 Kameradan görüntü alınıyor…');
       const shot = await captureCamera().catch((err) => { showNotice('Kamera açılamadı: ' + errorMessage(err)); return null; });
       if (my !== session) return;
-      if (shot) { images = [shot]; sendText = text + '\n(Ekteki görüntü kullanıcının kamerasından şimdi alındı.)'; }
+      if (shot) { images = [shot]; camShot = true; sendText = text + '\n(Ekteki görüntü kullanıcının kamerasından şimdi alındı.)'; }
     } else if (!images.length && SCREEN_RE.test(text)) {
       setActivity('📷 Ekran görüntüsü alınıyor…');
       const shot = await captureScreen().catch(() => null);
       if (my !== session) return;
       if (shot) images = [shot];
     }
-    await askClaude(autoImg ? text : sendText, onEvent, chatAbort.signal, images, autoImg);
+    await askClaude(autoImg ? text : sendText, onEvent, chatAbort.signal, images, autoImg, camShot);
   } catch (err) {
     if (my !== session || err.name === 'AbortError') return;
     const msg = err instanceof ChatError ? err.message : 'Bağlantı kesildi.';
@@ -2279,27 +2296,45 @@ $('set-barge').addEventListener('change', (e) => setPref(BARGE_KEY, e.target.che
 // Konuşma akışında yankı engelleme açık olduğu için Jarvis'in kendi sesi büyük ölçüde duyulmaz.
 // Yalnızca ElevenLabs sesi çalarken çalışır (Windows'un kendi sesi yankı engellemeye girmez).
 let idleBase = 0.1;  // dinlerken ölçülen ortam gürültüsü
-let bargeRun = 0;
-let speakSince = 0;
-let echoBase = 0;    // Jarvis konuşmaya başladığı ilk anda mikrofona sızan kendi sesi
+// Jarvis konuşurken mikrofona kendi sesi de sızar (yankı). Mikrofon seviyesi, Jarvis'in o an çıkardığı sesle
+// karşılaştırılır: yankı Jarvis'in sesini izler, sizin sesiniz izlemez. Böylece Jarvis kendini "söz kesme" sanmaz,
+// siz konuşunca da hemen susar. Cümle aralarında (Jarvis sessizken) daha da kolay kesilir.
+const BARGE = { est: null, t0: 0, run: 0, outHist: [], lastOut: 0 };
+const micDb = (lv) => lv * 50 - 60;   // engine.getLevel ölçeği → dB
+const outDb = (lv) => lv * 40 - 50;   // speaker.getLevel ölçeği → dB
 setInterval(() => {
   const lv = engine.getLevel(true);
   if (state === 'dinliyor' || state === 'uyku') {
     idleBase = Math.min(0.4, lv < idleBase ? lv : idleBase + (lv - idleBase) * 0.01);
   }
-  const playing = state === 'konusuyor' && speaker.getLevel() !== null;
-  if (!playing || micOff || pref(BARGE_KEY, '1') !== '1' || !(recognizer instanceof CloudRecognizer) || !recognizer.supported) {
-    bargeRun = 0;
-    speakSince = 0;
-    return;
+  const enabled = state === 'konusuyor' && !micOff && pref(BARGE_KEY, '1') === '1'
+    && recognizer instanceof CloudRecognizer && recognizer.supported
+    && speaker.usingElevenLabs; // Windows'un kendi sesi ölçülemez: onunla söz kesme kapalı (kendini kesmesin)
+  if (!enabled) { BARGE.est = null; BARGE.run = 0; BARGE.outHist = []; return; }
+  const now = performance.now();
+  const out = speaker.getLevel(); // null: şu an ses çalmıyor (cümle arası)
+  if (out !== null && out > 0.05) BARGE.lastOut = now;
+  BARGE.outHist.push(out === null ? -90 : outDb(out));
+  if (BARGE.outHist.length > 8) BARGE.outHist.shift(); // son ~400 ms (yankı gecikmesi + oda yansıması)
+  const m = micDb(lv);
+  const idle = micDb(idleBase);
+  const outMax = Math.max(...BARGE.outHist);
+  let speech = false;
+  if (now - BARGE.lastOut > 300) {
+    // Jarvis sustu (cümle arası): yalnızca ortam gürültüsünün belirgin üstü yeter
+    speech = m > idle + 14 && m > -42;
+  } else {
+    const d = m - outMax; // mikrofon - Jarvis'in sesi: yankıda neredeyse sabit
+    if (BARGE.est === null) { BARGE.est = d; BARGE.t0 = now; }
+    if (now - BARGE.t0 < 700) { BARGE.est = Math.max(BARGE.est, d); return; } // ilk an: yankıyı öğren
+    speech = d > BARGE.est + 9 && m > idle + 10;
+    // tahmin: aşağı hızlı, yukarı çok yavaş (siz konuşurken öğrenip sizi yankı sanmasın)
+    if (!speech) BARGE.est += (d - BARGE.est) * (d < BARGE.est ? 0.08 : 0.01);
   }
-  if (!speakSince) { speakSince = performance.now(); echoBase = 0; }
-  if (performance.now() - speakSince < 500) { echoBase = Math.max(echoBase, lv); return; } // yankıyı ölç
-  const th = Math.min(0.75, Math.max(0.48, idleBase + 0.28, echoBase + 0.2));
-  bargeRun = lv > th ? bargeRun + 1 : Math.max(0, bargeRun - 2);
-  if (bargeRun >= 7) { // ~350 ms kesintisiz konuşma
-    bargeRun = 0;
-    speakSince = 0;
+  BARGE.run = speech ? BARGE.run + 1 : Math.max(0, BARGE.run - 1);
+  if (BARGE.run >= 5) { // ~250 ms kesintisiz konuşma
+    BARGE.run = 0;
+    BARGE.est = null;
     orb.pulse();
     listenTurn({ barge: true, base: idleBase });
   }

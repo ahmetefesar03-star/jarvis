@@ -12,6 +12,41 @@ export class AudioEngine {
     this.onDebug = null;
     this.onEnded = null;
     this.micId = '';   // seçilen mikrofon (boşsa Windows varsayılanı)
+    // Konuşma tanıma kaydı: son 30 saniyenin ham sesi (halka tampon). Söz kesilince baştaki kelimeler kaybolmaz.
+    this.ring = null;
+    this.ringPos = 0;   // şimdiye kadar yazılan toplam örnek
+    this.tap = null;
+  }
+
+  get pcmReady() { return Boolean(this.ring && this.tap); }
+  get pcmRate() { return this.ctx ? this.ctx.sampleRate : 48000; }
+  pcmNow() { return this.ringPos; }
+  // [from, to) aralığındaki örnekler (tampondan taşmış kısım atlanır)
+  pcmRange(from, to = this.ringPos) {
+    const size = this.ring.length;
+    from = Math.max(from, to - size + 1, 0);
+    const out = new Float32Array(Math.max(0, to - from));
+    for (let i = 0; i < out.length; i++) out[i] = this.ring[(from + i) % size];
+    return out;
+  }
+
+  _startTap(source) {
+    try {
+      this.ring = new Float32Array(Math.round(this.ctx.sampleRate * 30));
+      this.ringPos = 0;
+      this.tap = new AudioWorkletNode(this.ctx, 'pcm-tap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+      this.tap.port.onmessage = (e) => {
+        const d = e.data;
+        const size = this.ring.length;
+        for (let i = 0; i < d.length; i++) this.ring[(this.ringPos + i) % size] = d[i];
+        this.ringPos += d.length;
+      };
+      const mute = this.ctx.createGain();
+      mute.gain.value = 0;
+      source.connect(this.tap).connect(mute).connect(this.ctx.destination);
+    } catch {
+      this.tap = null;
+    }
   }
 
   // Seçilen mikrofonla açar; o mikrofon yoksa (çıkarılmışsa) varsayılana döner.
@@ -89,8 +124,10 @@ export class AudioEngine {
       this.speechAnalyser = this.ctx.createAnalyser();
       this.speechAnalyser.fftSize = 1024;
       ssrc.connect(this.speechAnalyser);
+      this._startTap(ssrc);
     } catch {
       this.speechStream = null; // olmazsa ham akış kullanılır
+      this._startTap(src);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -104,6 +141,9 @@ export class AudioEngine {
     if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
     if (this.speechStream) this.speechStream.getTracks().forEach((t) => t.stop());
     if (this.clapNode) { try { this.clapNode.disconnect(); } catch { /* yok say */ } }
+    if (this.tap) { try { this.tap.disconnect(); } catch { /* yok say */ } }
+    this.tap = null;
+    this.ring = null;
     this.stream = null;
     this.speechStream = null;
     this.analyser = null;

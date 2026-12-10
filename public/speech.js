@@ -32,17 +32,26 @@ export class CloudRecognizer {
     return new Promise((resolve, reject) => {
       const stream = this.engine.speechStream || this.engine.stream;
       if (!stream) return reject(Object.assign(new Error('mic'), { code: 'audio-capture' }));
-      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
+      const eng = this.engine;
+      // Ham ses tamponu varsa kayıt geriye dönük başlar: söz kesilince ilk kelimeler, normalde ilk hece kaybolmaz.
+      const usePcm = eng.pcmReady;
+      const pcmFrom = usePcm ? eng.pcmNow() - Math.round(eng.pcmRate * (opts.barge ? 1.3 : 0.5)) : 0;
       let rec;
-      try {
-        rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-      } catch (err) {
-        return reject(Object.assign(err, { code: 'audio-capture' }));
+      if (usePcm) {
+        rec = { state: 'recording', mimeType: 'audio/wav', stop() { this.state = 'inactive'; setTimeout(() => this.onstop && this.onstop(), 0); }, start() {} };
+      } else {
+        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
+        try {
+          rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+        } catch (err) {
+          return reject(Object.assign(err, { code: 'audio-capture' }));
+        }
       }
 
       const chunks = [];
       const t0 = performance.now();
       let heard = Boolean(opts.barge);
+      let heardAt = 0; // konuşmanın başladığı an (tampondaki örnek sırası)
       let aborted = false;
       let finished = false;
       let base = opts.base ?? 1; // ortam gürültüsü (en düşük seviye)
@@ -64,7 +73,10 @@ export class CloudRecognizer {
         if (onInterim) onInterim('Anlaşılıyor…');
         try {
           const type = (rec.mimeType || 'audio/webm').split(';')[0];
-          const r = await fetch('/api/stt', { method: 'POST', headers: { 'Content-Type': type }, body: new Blob(chunks, { type }) });
+          // Konuşmadan önceki uzun sessizlik gönderilmez (daha hızlı tanıma, daha az "uydurma" cümle)
+          const from = heardAt ? Math.max(pcmFrom, heardAt - Math.round(eng.pcmRate * 0.8)) : pcmFrom;
+          const body = usePcm ? encodeWav(eng.pcmRange(from), eng.pcmRate) : new Blob(chunks, { type });
+          const r = await fetch('/api/stt', { method: 'POST', headers: { 'Content-Type': type }, body });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) return reject(Object.assign(new Error(j.message || 'stt'), { code: 'cloud', message: j.message }));
           resolve(typeof j.text === 'string' ? j.text.trim() : '');
@@ -82,12 +94,13 @@ export class CloudRecognizer {
         const th = Math.min(0.5, Math.max(0.2, base + 0.14));
         if (!heard) {
           if (lv > th) {
-            if (++above >= 3) { heard = true; if (onInterim) onInterim('🎙️ …'); }
+            if (++above >= 3) { heard = true; heardAt = usePcm ? eng.pcmNow() : 0; if (onInterim) onInterim('🎙️ …'); }
           } else above = 0;
           if (elapsed > 8000) finish();           // hiç konuşulmadı
         } else if (lv < th - 0.05) {
           silentMs += 50;
-          if (silentMs >= 1100) finish();         // sustu
+          // sustu: kısa cümlede 1,1 sn, uzun konuşmada (düşünerek konuşurken) 1,5 sn beklenir
+          if (silentMs >= (elapsed > 4000 ? 1500 : 1100)) finish();
         } else silentMs = 0;
         if (elapsed > 20000) finish();            // en fazla 20 sn
       }, 50);
@@ -100,6 +113,30 @@ export class CloudRecognizer {
 
   stop() { if (this.active) this.active.stop(); }
   abort() { if (this.active) this.active.abort(); }
+}
+
+// 16 kHz, 16 bit tek kanallı WAV (Whisper için ideal; küçük dosya).
+function encodeWav(samples, rate) {
+  const out = 16000;
+  const n = Math.floor(samples.length * out / rate);
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, out, true); v.setUint32(28, out * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, n * 2, true);
+  const ratio = rate / out;
+  for (let i = 0; i < n; i++) {
+    // basit ortalama ile örnek azaltma (kenar yumuşatma)
+    const a = Math.floor(i * ratio);
+    const b = Math.min(samples.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let k = a; k < b; k++) sum += samples[k];
+    const x = Math.max(-1, Math.min(1, b > a ? sum / (b - a) : samples[a] || 0));
+    v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7FFF, true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
 }
 
 export class Recognizer {
@@ -284,10 +321,16 @@ export class Speaker {
   push(text) {
     this.buffer += text;
     for (;;) {
-      const m = this.buffer.match(/[.!?…]+["'”’)\]]*\s+|\n+/);
+      // Önde zaten 2+ cümle bekliyorsa kısa cümleler birleştirilir: daha az parça = cümle arası boşluk yok.
+      const ahead = this.queue.length >= 2;
+      const re = /[.!?…]+["'”’)\]]*\s+|\n+/g;
       let cut = -1;
-      if (m) cut = m.index + m[0].length;
-      else if (this.pending === 0 && !this.speaking && this.buffer.length > 45) {
+      for (let m; (m = re.exec(this.buffer));) {
+        cut = m.index + m[0].length;
+        if (!ahead || cut >= 140) break;
+      }
+      if (ahead && cut >= 0 && cut < 140 && this.buffer.length < 240) cut = -1;
+      else if (cut < 0 && this.pending === 0 && !this.speaking && this.buffer.length > 45) {
         // İlk parça: uzun cümlenin bitmesini beklemeden virgülden (yoksa boşluktan) başla: Jarvis daha çabuk konuşur.
         const i = this.buffer.lastIndexOf(', ');
         if (i > 20) cut = i + 2;
@@ -358,7 +401,10 @@ export class Speaker {
     const prev = this.prevText;
     this.prevText = text;
     const item = { text, marks, data: fetchTts(text, this.abortCtl.signal, prev), src: null };
+    // Ses gelir gelmez çözülür: sırası gelince beklemeden çalar (cümleler arasında boşluk kalmaz)
+    item.decoded = item.data.then((ab) => this.ctx.decodeAudioData(ab));
     item.data.catch(() => {}); // hata, sırası gelince ele alınır
+    item.decoded.catch(() => {});
     this.queue.push(item);
     if (!this.current) this._playNext();
   }
@@ -370,9 +416,8 @@ export class Speaker {
     this.current = item;
     let buf;
     try {
-      const ab = await item.data;
+      buf = await item.decoded;
       if (gen !== this.gen) return;
-      buf = await this.ctx.decodeAudioData(ab);
     } catch (err) {
       if (gen !== this.gen) return;
       if (err.kind === 'busy' || err.kind === 'bad' || err.kind === 'other' || err.name === 'EncodingError') {

@@ -12,10 +12,10 @@ async function postJson(url, body, signal) {
   });
 }
 
-export async function askClaude(text, onEvent, signal, images = [], auto = false) {
+export async function askClaude(text, onEvent, signal, images = [], auto = false, cam = false) {
   let res;
   try {
-    res = await postJson('/api/chat', images.length ? { text, images, auto } : { text }, signal);
+    res = await postJson('/api/chat', images.length ? { text, images, auto, cam } : { text }, signal);
   } catch (err) {
     if (err.name === 'AbortError') throw err;
     throw new ChatError('Sunucuya ulaşılamadı. Jarvis penceresinin açık olduğundan emin olun.');

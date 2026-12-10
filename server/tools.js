@@ -107,6 +107,71 @@ function runShell(command, signal) {
   });
 }
 
+// Başlat menüsünde (kurulu tüm uygulamalar, Mağaza uygulamaları dahil) adıyla arayıp açar.
+function psQuote(s) { return `'${String(s).replace(/'/g, "''")}'`; }
+const APP_ALIASES = {
+  'vs code': 'Visual Studio Code', vscode: 'Visual Studio Code', 'vs kod': 'Visual Studio Code',
+  wp: 'WhatsApp', 'vatsap': 'WhatsApp', 'whatsap': 'WhatsApp', 'vord': 'Word', 'ekselsi': 'Excel', 'eksel': 'Excel',
+  'powerpoint': 'PowerPoint', 'sunu': 'PowerPoint', 'hesap makinesi': 'Calculator', 'takvim': 'Calendar', 'kamera': 'Camera',
+  'fotoğraflar': 'Photos', 'mağaza': 'Microsoft Store', 'ayarlar': 'Settings', 'saat': 'Clock', 'not defteri': 'Notepad',
+  'ekran alıntısı': 'Snipping Tool', 'görev yöneticisi': 'Task Manager', 'denetim masası': 'Control Panel', 'outlook': 'Outlook',
+  'discord': 'Discord', 'steam': 'Steam', 'epic': 'Epic Games Launcher', 'telegram': 'Telegram', 'obs': 'OBS Studio',
+};
+// Önce söylenen adla, bulunamazsa bilinen karşılığıyla (Türkçe/İngilizce Windows farkı) aranır.
+async function startMenuLaunch(name) {
+  const raw = String(name).trim().slice(0, 60);
+  const first = await startMenuTry(raw);
+  const alias = APP_ALIASES[normalize(raw)];
+  if (first.ok || !alias) return first;
+  const second = await startMenuTry(alias);
+  return second.ok ? second : first;
+}
+function startMenuTry(q) {
+  return new Promise((resolve) => {
+    if (!q) return resolve({ ok: false });
+    const script = `$q = ${psQuote(q)}
+$apps = Get-StartApps
+$norm = { param($s) ($s.ToLower() -replace '[^\\p{L}\\p{N}]', '') }
+$nq = & $norm $q
+$hit = $apps | Where-Object { (& $norm $_.Name) -eq $nq } | Select-Object -First 1
+if (-not $hit) { $hit = $apps | Where-Object { (& $norm $_.Name).StartsWith($nq) } | Sort-Object { $_.Name.Length } | Select-Object -First 1 }
+if (-not $hit) { $hit = $apps | Where-Object { (& $norm $_.Name).Contains($nq) } | Sort-Object { $_.Name.Length } | Select-Object -First 1 }
+if ($hit) { Start-Process ("shell:AppsFolder\\" + $hit.AppID); Write-Output ("OK|" + $hit.Name) }
+else { $near = ($apps | Where-Object { (& $norm $_.Name).Contains($nq.Substring(0, [Math]::Min(3, $nq.Length))) } | Select-Object -First 5 -ExpandProperty Name) -join ', '; Write-Output ("NO|" + $near) }`;
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${script}`],
+      { windowsHide: true, timeout: 20_000, encoding: 'utf8' }, (err, out) => {
+        const line = String(out || '').trim().split(/\r?\n/).pop() || '';
+        const [st, rest] = [line.split('|')[0], line.split('|').slice(1).join('|')];
+        resolve(st === 'OK' ? { ok: true, name: rest || q } : { ok: false, near: rest });
+      });
+  });
+}
+
+// Uygulamayı önce düzgünce (pencereyi kapatarak), olmazsa zorla kapatır.
+function closeApp(name) {
+  return new Promise((resolve) => {
+    if (!IS_WIN) {
+      execFile('pkill', ['-f', name], () => resolve(`${name} kapatılmaya çalışıldı.`));
+      return;
+    }
+    const script = `$n = ${psQuote(name)}
+$ps = Get-Process | Where-Object { $_.ProcessName -like ("*" + $n + "*") -or $_.MainWindowTitle -like ("*" + $n + "*") } | Where-Object { $_.ProcessName -notmatch '^(explorer|svchost|dwm|csrss|winlogon|lsass|System|JARVIS|electron)$' }
+if (-not $ps) { Write-Output "YOK"; exit }
+$ps | ForEach-Object { try { [void]$_.CloseMainWindow() } catch {} }
+Start-Sleep -Milliseconds 1500
+$left = $ps | Where-Object { -not $_.HasExited }
+$left | Stop-Process -Force -ErrorAction SilentlyContinue
+Write-Output ("TAMAM|" + (($ps | Select-Object -ExpandProperty ProcessName -Unique) -join ', '))`;
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${script}`],
+      { windowsHide: true, timeout: 20_000, encoding: 'utf8' }, (err, out) => {
+        const line = String(out || '').trim().split(/\r?\n/).pop() || '';
+        if (line.startsWith('TAMAM')) resolve(`Kapatıldı: ${line.split('|')[1] || name}.`);
+        else if (line === 'YOK') resolve(`"${name}" adında açık bir uygulama yok.`);
+        else resolve(`Kapatma denendi ama sonuç alınamadı${err ? ` (${err.message.slice(0, 80)})` : ''}.`);
+      });
+  });
+}
+
 // ---------- Araç tanımları (Claude'a gönderilir) ----------
 function toolDefinitions() {
   const appNames = Object.keys(loadApps()).join(', ');
@@ -202,7 +267,7 @@ function toolDefinitions() {
     },
     {
       name: 'open_app',
-      description: `Kullanıcının bilgisayarında kayıtlı bir uygulamayı açar. Kayıtlı uygulamalar: ${appNames}. Listede olmayan bir uygulama için run_command kullanabilirsin (onay gerekir).`,
+      description: `Bilgisayarda kurulu HERHANGİ bir uygulamayı adıyla açar (Başlat menüsünde aranır; ör. WhatsApp, Discord, Steam, Word, Excel, VS Code, oyunlar). Hızlı kayıtlılar: ${appNames}. Bulamazsa run_command ile dene.`,
       eager_input_streaming: true,
       input_schema: {
         type: 'object',
@@ -246,6 +311,39 @@ function toolDefinitions() {
         properties: {
           islem: { type: 'string', enum: ['tam_ekran', 'pencereyi_buyut', 'pencereyi_kucult', 'video_tam_ekran', 'yakinlastir', 'uzaklastir', 'normal_boyut', 'pencereyi_kapat', 'masaustu', 'pencere_degistir'] },
         },
+        required: ['islem'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'close_app',
+      description: 'Açık bir uygulamayı kapatır (ör. Chrome, Spotify, Discord, oyun). Önce düzgünce kapatmayı dener, kapanmazsa zorla kapatır.',
+      input_schema: {
+        type: 'object',
+        properties: { name: { type: 'string', description: 'Uygulama ya da işlem adı (ör. "chrome", "spotify", "discord")' } },
+        required: ['name'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'keyboard',
+      description: 'Öndeki pencereye klavyeyle yazı yazar ve/veya kısayol tuşlarına basar. Ör. arama kutusuna yazı yazmak, mesaj yazmak, "ctrl+s" ile kaydetmek, "ctrl+t" yeni sekme, "enter" göndermek, "win+r", "alt+tab". Önce kısayol, sonra yazı, en son enter istenebilir.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          kisayol: { type: 'string', description: 'Önce basılacak tuş/kısayol, isteğe bağlı: "ctrl+c", "ctrl+shift+n", "win+d", "enter", "esc", "tab", "f5", "delete"' },
+          yazi: { type: 'string', description: 'Yazılacak metin, isteğe bağlı' },
+          enter: { type: 'boolean', description: 'Yazıdan sonra Enter basılsın mı' },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'system_power',
+      description: 'Bilgisayarı kilitler, uyku moduna alır, yeniden başlatır, kapatır ya da oturumu kapatır. Kapatma/yeniden başlatma/oturum kapatma için kullanıcıdan onay istenir; bekleyen kapatmayı "iptal" iptal eder.',
+      input_schema: {
+        type: 'object',
+        properties: { islem: { type: 'string', enum: ['kilitle', 'uyku', 'yeniden_baslat', 'kapat', 'oturumu_kapat', 'iptal'] } },
         required: ['islem'],
         additionalProperties: false,
       },
@@ -346,10 +444,62 @@ async function runTool(name, input, ctx) {
       const apps = loadApps();
       const key = normalize(inp.name);
       const target = apps[key];
-      if (!target) return { error: `Kayıtlı değil: "${inp.name}". Kayıtlı uygulamalar: ${Object.keys(apps).join(', ')}.` };
-      ctx.emit({ t: 'status', v: `💻 Açılıyor: ${key}` });
-      launchTrusted(target);
-      return { result: `${key} açıldı.` };
+      if (target) {
+        ctx.emit({ t: 'status', v: `💻 Açılıyor: ${key}` });
+        launchTrusted(target);
+        return { result: `${key} açıldı.` };
+      }
+      if (!IS_WIN) return { error: `Kayıtlı değil: "${inp.name}". Kayıtlı uygulamalar: ${Object.keys(apps).join(', ')}.` };
+      ctx.emit({ t: 'status', v: `🔎 Aranıyor: ${inp.name}` });
+      const found = await startMenuLaunch(String(inp.name || ''));
+      return found.ok ? { result: `${found.name} açıldı.` } : { error: `"${inp.name}" adlı uygulama Başlat menüsünde bulunamadı. Benzerleri: ${found.near || 'yok'}. İstersen run_command ile exe yolunu bulup aç.` };
+    }
+    case 'close_app': {
+      const name = String(inp.name || '').trim().replace(/\.exe$/i, '');
+      if (!/^[\p{L}\p{N} ._-]{1,60}$/u.test(name)) return { error: 'Geçersiz uygulama adı.' };
+      if (/^(explorer|winlogon|csrss|lsass|svchost|system|dwm|electron|jarvis)$/i.test(name)) return { error: 'Bu sistem işlemi kapatılamaz.' };
+      ctx.emit({ t: 'status', v: `✖ Kapatılıyor: ${name}` });
+      return { result: await closeApp(name) };
+    }
+    case 'keyboard': {
+      const input = require('./input-helper');
+      const done = [];
+      await new Promise((r) => setTimeout(r, 300)); // öndeki pencere hazır olsun
+      if (inp.kisayol) {
+        const keys = String(inp.kisayol).toUpperCase().replace(/\s+/g, '').split('+').filter(Boolean)
+          .map((k) => ({ CONTROL: 'CTRL', STRG: 'CTRL', WIN: 'LWIN', WINDOWS: 'LWIN', ESCAPE: 'ESC', RETURN: 'ENTER', DEL: 'DELETE', SIL: 'DELETE', BOŞLUK: 'SPACE', SAYFAASAGI: 'PGDN', SAYFAYUKARI: 'PGUP' }[k] || (/^[0-9]$/.test(k) ? `N${k}` : k)));
+        const cmd = keys.length === 1 ? { a: 'key', k: keys[0] } : { a: 'combo', keys };
+        if (!input.send(cmd)) return { error: `Bu kısayol basılamadı: ${inp.kisayol}` };
+        done.push(inp.kisayol);
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      if (inp.yazi) {
+        if (!input.send({ a: 'text', t: String(inp.yazi) })) return { error: 'Yazı yazılamadı (yalnızca Windows).' };
+        done.push(`"${String(inp.yazi).slice(0, 60)}" yazıldı`);
+      }
+      if (inp.enter) { await new Promise((r) => setTimeout(r, 150)); input.send({ a: 'key', k: 'ENTER' }); done.push('enter'); }
+      return done.length ? { result: `Yapıldı: ${done.join(', ')}.` } : { error: 'Yazı ya da kısayol verilmedi.' };
+    }
+    case 'system_power': {
+      const islem = String(inp.islem || '');
+      const risky = { yeniden_baslat: 'Bilgisayar yeniden başlatılsın mı?', kapat: 'Bilgisayar kapatılsın mı?', oturumu_kapat: 'Oturum kapatılsın mı?' };
+      if (risky[islem]) {
+        const ok = await ctx.confirm({ title: risky[islem], detail: 'Kaydedilmemiş işleriniz kaybolabilir. 30 saniye içinde uygulanır; "iptal" diyerek durdurabilirsiniz.', force: true });
+        if (!ok) return { result: 'Kullanıcı onaylamadı; hiçbir şey yapılmadı.' };
+      }
+      if (!IS_WIN) return { error: 'Yalnızca Windows\'ta çalışır.' };
+      const cmds = {
+        kilitle: ['rundll32.exe', ['user32.dll,LockWorkStation']],
+        uyku: ['rundll32.exe', ['powrprof.dll,SetSuspendState', '0,1,0']],
+        yeniden_baslat: ['shutdown.exe', ['/r', '/t', '30']],
+        kapat: ['shutdown.exe', ['/s', '/t', '30']],
+        oturumu_kapat: ['shutdown.exe', ['/l']],
+        iptal: ['shutdown.exe', ['/a']],
+      };
+      const c = cmds[islem];
+      if (!c) return { error: 'Bilinmeyen işlem.' };
+      await new Promise((r) => execFile(c[0], c[1], { windowsHide: true, timeout: 10_000 }, () => r()));
+      return { result: islem === 'iptal' ? 'Bekleyen kapatma iptal edildi.' : `Yapıldı: ${islem}${/kapat|baslat/.test(islem) && islem !== 'oturumu_kapat' ? ' (30 saniye içinde)' : ''}.` };
     }
     case 'set_timer': {
       const seconds = Number(inp.seconds);
