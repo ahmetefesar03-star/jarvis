@@ -9,6 +9,8 @@ const path = require('path');
 const { spawn, execFile } = require('child_process');
 const data = require('./data-tools');
 const contacts = require('./contacts');
+const appFinder = require('./app-finder');
+if (process.platform === 'win32') setTimeout(() => appFinder.buildIndex().catch(() => {}), 4000).unref(); // uygulama listesi önceden hazırlanır
 
 const IS_WIN = process.platform === 'win32';
 let APPS_FILE = null; // setAppsFile ile ayarlanır (kullanıcının ayar klasörü)
@@ -107,45 +109,7 @@ function runShell(command, signal) {
   });
 }
 
-// Başlat menüsünde (kurulu tüm uygulamalar, Mağaza uygulamaları dahil) adıyla arayıp açar.
 function psQuote(s) { return `'${String(s).replace(/'/g, "''")}'`; }
-const APP_ALIASES = {
-  'vs code': 'Visual Studio Code', vscode: 'Visual Studio Code', 'vs kod': 'Visual Studio Code',
-  wp: 'WhatsApp', 'vatsap': 'WhatsApp', 'whatsap': 'WhatsApp', 'vord': 'Word', 'ekselsi': 'Excel', 'eksel': 'Excel',
-  'powerpoint': 'PowerPoint', 'sunu': 'PowerPoint', 'hesap makinesi': 'Calculator', 'takvim': 'Calendar', 'kamera': 'Camera',
-  'fotoğraflar': 'Photos', 'mağaza': 'Microsoft Store', 'ayarlar': 'Settings', 'saat': 'Clock', 'not defteri': 'Notepad',
-  'ekran alıntısı': 'Snipping Tool', 'görev yöneticisi': 'Task Manager', 'denetim masası': 'Control Panel', 'outlook': 'Outlook',
-  'discord': 'Discord', 'steam': 'Steam', 'epic': 'Epic Games Launcher', 'telegram': 'Telegram', 'obs': 'OBS Studio',
-};
-// Önce söylenen adla, bulunamazsa bilinen karşılığıyla (Türkçe/İngilizce Windows farkı) aranır.
-async function startMenuLaunch(name) {
-  const raw = String(name).trim().slice(0, 60);
-  const first = await startMenuTry(raw);
-  const alias = APP_ALIASES[normalize(raw)];
-  if (first.ok || !alias) return first;
-  const second = await startMenuTry(alias);
-  return second.ok ? second : first;
-}
-function startMenuTry(q) {
-  return new Promise((resolve) => {
-    if (!q) return resolve({ ok: false });
-    const script = `$q = ${psQuote(q)}
-$apps = Get-StartApps
-$norm = { param($s) ($s.ToLower() -replace '[^\\p{L}\\p{N}]', '') }
-$nq = & $norm $q
-$hit = $apps | Where-Object { (& $norm $_.Name) -eq $nq } | Select-Object -First 1
-if (-not $hit) { $hit = $apps | Where-Object { (& $norm $_.Name).StartsWith($nq) } | Sort-Object { $_.Name.Length } | Select-Object -First 1 }
-if (-not $hit) { $hit = $apps | Where-Object { (& $norm $_.Name).Contains($nq) } | Sort-Object { $_.Name.Length } | Select-Object -First 1 }
-if ($hit) { Start-Process ("shell:AppsFolder\\" + $hit.AppID); Write-Output ("OK|" + $hit.Name) }
-else { $near = ($apps | Where-Object { (& $norm $_.Name).Contains($nq.Substring(0, [Math]::Min(3, $nq.Length))) } | Select-Object -First 5 -ExpandProperty Name) -join ', '; Write-Output ("NO|" + $near) }`;
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${script}`],
-      { windowsHide: true, timeout: 20_000, encoding: 'utf8' }, (err, out) => {
-        const line = String(out || '').trim().split(/\r?\n/).pop() || '';
-        const [st, rest] = [line.split('|')[0], line.split('|').slice(1).join('|')];
-        resolve(st === 'OK' ? { ok: true, name: rest || q } : { ok: false, near: rest });
-      });
-  });
-}
 
 // Uygulamayı önce düzgünce (pencereyi kapatarak), olmazsa zorla kapatır.
 function closeApp(name) {
@@ -267,11 +231,11 @@ function toolDefinitions() {
     },
     {
       name: 'open_app',
-      description: `Bilgisayarda kurulu HERHANGİ bir uygulamayı adıyla açar (Başlat menüsünde aranır; ör. WhatsApp, Discord, Steam, Word, Excel, VS Code, oyunlar). Hızlı kayıtlılar: ${appNames}. Bulamazsa run_command ile dene.`,
+      description: `Bilgisayardaki HERHANGİ bir uygulamayı, oyunu, masaüstündeki kısayolu, klasörü ya da belgeyi adıyla açar. Başlat menüsü, masaüstü, kısayollar, kayıtlı programlar ve Steam oyunları taranır; yazım/duyma hatalarını tolere eder. Kullanıcı bir ad söyleyip 'aç' derse DOĞRUDAN bunu çağır, sormadan. Adı kullanıcının söylediği gibi ver (ör. 'vatsap', 'Chrome', 'GTA 5', 'Ödevler klasörü'). Hızlı kayıtlılar: ${appNames}.`,
       eager_input_streaming: true,
       input_schema: {
         type: 'object',
-        properties: { name: { type: 'string', description: 'Listedeki uygulama adı' } },
+        properties: { name: { type: 'string', description: 'Uygulamanın/oyunun/klasörün adı (kullanıcının söylediği gibi)' } },
         required: ['name'],
         additionalProperties: false,
       },
@@ -451,8 +415,9 @@ async function runTool(name, input, ctx) {
       }
       if (!IS_WIN) return { error: `Kayıtlı değil: "${inp.name}". Kayıtlı uygulamalar: ${Object.keys(apps).join(', ')}.` };
       ctx.emit({ t: 'status', v: `🔎 Aranıyor: ${inp.name}` });
-      const found = await startMenuLaunch(String(inp.name || ''));
-      return found.ok ? { result: `${found.name} açıldı.` } : { error: `"${inp.name}" adlı uygulama Başlat menüsünde bulunamadı. Benzerleri: ${found.near || 'yok'}. İstersen run_command ile exe yolunu bulup aç.` };
+      const found = await appFinder.openByName(String(inp.name || '').slice(0, 80));
+      if (found.ok) { ctx.emit({ t: 'status', v: `💻 Açılıyor: ${found.name}` }); return { result: `${found.name} açıldı (${found.kind}).` }; }
+      return { error: `"${inp.name}" bulunamadı (Başlat menüsü, masaüstü, kısayollar, Steam tarandı). Benzer adlar: ${found.near && found.near.length ? found.near.join(', ') : 'yok'}. Benzer adlardan biri kastedilmiş olabilir: open_app'i o adla bir kez daha çağır; yoksa run_command ile Get-ChildItem kullanarak exe'yi bul ve aç.` };
     }
     case 'close_app': {
       const name = String(inp.name || '').trim().replace(/\.exe$/i, '');

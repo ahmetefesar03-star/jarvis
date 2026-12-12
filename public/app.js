@@ -46,6 +46,7 @@ const recognizer = (IS_APP || !(window.SpeechRecognition || window.webkitSpeechR
   : new Recognizer();
 const NO_STT_MSG = 'Konuşarak kullanmak için sağ üstteki AYARLAR\'dan ElevenLabs anahtarı girin. Şimdilik alttaki kutuya yazabilirsiniz.';
 const speaker = new Speaker();
+fetch('/api/settings').then((r) => r.json()).then((st) => { speaker.rate = Number(st.speechRate) || 1.15; }).catch(() => {});
 let state = 'uyku';
 let session = 0;        // her iptalde artar; eski işlerin sonuçları yok sayılır
 let sceneOwner = -1;    // ekrandaki görseli hangi tur açtı (tur bitince o kapatır)
@@ -84,7 +85,7 @@ window.asistan = { get state() { return state; } }; // konsoldan inceleme için
 function setYou(text) { youEl.textContent = text ? `Siz: ${text}` : ''; }
 function setBot(text) { stopReveal(); botEl.textContent = text ? `Jarvis: ${text}` : ''; }
 
-// Yazı sesle birlikte akar: her parça okunmaya başlayınca, okunma süresi boyunca harf harf ekrana gelir.
+// Yazı sesle birlikte gelir: her cümle okunmaya başlayınca hızla (en fazla 0,6 sn'de) ekrana yazılır.
 const reveal = { done: '', cur: '', shown: 0, t0: 0, ms: 0, raf: 0 };
 function stopReveal() { cancelAnimationFrame(reveal.raf); reveal.raf = 0; Object.assign(reveal, { done: '', cur: '', shown: 0 }); }
 function revealDraw() {
@@ -101,7 +102,7 @@ function revealPush(text, sec) {
   r.cur = text;
   r.shown = 0;
   r.t0 = performance.now();
-  r.ms = Math.max(0, (sec || 0) * 1000 * 0.92);
+  r.ms = Math.min(600, Math.max(0, (sec || 0) * 1000 * 0.3)); // cümle sesle başlar, yazı hızlıca tamamlanır
   cancelAnimationFrame(r.raf);
   revealDraw();
 }
@@ -915,6 +916,7 @@ function fillAbacusModels(models, chosen) {
   sel.value = chosen || '';
 }
 $('set-abacus-model').addEventListener('change', () => { saveSettings().catch(() => {}); });
+$('set-speech-rate').addEventListener('change', () => { saveSettings().catch(() => {}); }); // hız hemen geçerli olur
 $('abacus-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
   const el = $('abacus-line');
   if ($('set-abacus-key').value.trim()) {
@@ -1041,6 +1043,8 @@ async function openSettings() {
     $('set-tts-engine').value = st.ttsEngine || 'auto';
     $('set-free-voice').value = st.freeVoice || 'tr-TR-AhmetNeural';
     $('set-piper-voice').value = st.piperVoice || 'tr_TR-fahrettin-medium';
+    $('set-speech-rate').value = String(st.speechRate || 1.15);
+    speaker.rate = Number(st.speechRate) || 1.15;
     showPiper(st.piper);
     $('set-abacus-key').value = '';
     $('set-abacus-key').placeholder = st.abacusKeySet ? `Kayıtlı (${st.abacusKeyHint}). Değiştirmek için yenisini yapıştırın` : 'Abacus RouteLLM API anahtarı';
@@ -1091,6 +1095,7 @@ async function saveSettings() {
     ttsEngine: $('set-tts-engine').value,
     freeVoice: $('set-free-voice').value,
     piperVoice: $('set-piper-voice').value,
+    speechRate: Number($('set-speech-rate').value) || 1.15,
     localModel: $('set-local-model').value || undefined,
     xiModel: setXiModel.value,
     web: setWeb.checked,
@@ -1102,6 +1107,7 @@ async function saveSettings() {
   if (setClaudeKey.value.trim()) body.claudeKey = setClaudeKey.value.trim();
   if (setXiKey.value.trim()) body.xiKey = setXiKey.value.trim();
   await postJson('/api/settings', body);
+  if (body.speechRate) speaker.rate = body.speechRate;
   if (body.claudeKey) setClaudeKey.placeholder = `Kayıtlı (…${body.claudeKey.slice(-4)})`;
   if (body.xiKey) setXiKey.placeholder = `Kayıtlı (…${body.xiKey.slice(-4)})`;
   setClaudeKey.value = '';

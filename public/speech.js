@@ -470,7 +470,7 @@ export class Speaker {
     try {
       u = new SpeechSynthesisUtterance(text);
       u.lang = 'tr-TR';
-      u.rate = 1.05;
+      u.rate = 1.05 * (this.rate || 1);
       if (this.voice) u.voice = this.voice;
     } catch (err) {
       console.warn('Seslendirme ayarlanamadı:', err);

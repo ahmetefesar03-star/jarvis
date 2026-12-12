@@ -203,6 +203,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       ttsEngine: cfg('ttsEngine'),
       freeVoice: cfg('freeVoice'),
       piperVoice: cfg('piperVoice'),
+      speechRate: speechRate(),
       piper: { ...piperTts.status(cfg('piperVoice')), auto: autoPiperState },
       xiErr: lastXiErr,
       groqKeySet: Boolean(cfg('groqKey')),
@@ -289,6 +290,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     if (['auto', 'free', 'piper'].includes(b.ttsEngine)) out.ttsEngine = b.ttsEngine;
     if (typeof b.piperVoice === 'string' && piperTts.VOICES.some((v) => v.id === b.piperVoice)) out.piperVoice = b.piperVoice;
     if (typeof b.freeVoice === 'string' && freeTts.VOICES.some((v) => v.id === b.freeVoice)) out.freeVoice = b.freeVoice;
+    if (typeof b.speechRate === 'number' && b.speechRate >= 0.8 && b.speechRate <= 1.4) out.speechRate = Math.round(b.speechRate * 100) / 100;
     if (typeof b.web === 'boolean') out.web = b.web;
     if (typeof b.confirmAlways === 'boolean') out.confirmAlways = b.confirmAlways;
     if (typeof b.homeCity === 'string' && b.homeCity.trim()) out.homeCity = b.homeCity.trim().slice(0, 60);
@@ -837,13 +839,15 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     piperTts.install(pv, () => {}).then(() => { autoPiperState = 'kuruldu'; console.log('Bilgisayar sesi kuruldu.'); })
       .catch((err) => { autoPiperState = 'hata: ' + err.message; console.error('Bilgisayar sesi kurulamadı:', err.message); });
   }
+  function speechRate() { const r = Number(cfg('speechRate')); return Number.isFinite(r) && r >= 0.8 && r <= 1.4 ? r : 1.15; }
   async function freeTtsReply(res, text) {
     const voice = cfg('freeVoice');
     const pv = cfg('piperVoice');
-    const piper = { ready: piperTts.ready(pv), speak: (t) => piperTts.speak(t, pv) };
+    const rate = speechRate();
+    const piper = { ready: piperTts.ready(pv), speak: (t) => piperTts.speak(t, pv, { rate }) };
     const engineWanted = cfg('ttsEngine') === 'piper' ? 'piper' : 'free';
     // Önbellekte yalnızca istenen motorun sesi tutulur (yedek ses, Microsoft sesinin yerine geçmesin)
-    const key = engineWanted === 'piper' ? `piper|${pv}|${text}` : `edge3|${voice}|${text}`;
+    const key = engineWanted === 'piper' ? `piper|${pv}|${rate}|${text}` : `edge3|${voice}|${rate}|${text}`;
     const cacheFile = cacheDir ? path.join(cacheDir, crypto.createHash('sha256').update(key).digest('hex') + '.mp3') : null;
     if (cacheFile && fs.existsSync(cacheFile)) {
       const head = Buffer.alloc(4);
@@ -852,7 +856,8 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       return fs.createReadStream(cacheFile).pipe(res);
     }
     try {
-      const { audio, engine, type } = await freeTts.speak(text, { voice, piper, engine: engineWanted });
+      const pct = Math.round((rate - 1) * 100) + 5; // Microsoft sesi normalde de %5 hızlı
+      const { audio, engine, type } = await freeTts.speak(text, { voice, piper, engine: engineWanted, rate: `${pct >= 0 ? '+' : ''}${pct}%` });
       const cacheable = engineWanted === 'piper' ? engine === 'piper' : engine === 'edge';
       if (cacheFile && audio.length > 0 && cacheable) fs.promises.writeFile(cacheFile, audio).then(() => trimCache()).catch(() => {});
       if (engine === 'google') autoPiper(pv);
@@ -875,6 +880,24 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     res.end();
   });
 
+  // ElevenLabs sesinin kayıtlı ayarları (hız eklenirken diğerleri bozulmasın diye); alınamazsa hız uygulanmaz
+  const xiVsCache = new Map();
+  async function xiVoiceSettings(key, voice) {
+    const c = xiVsCache.get(voice);
+    if (c && Date.now() - c.at < 3600_000) return c.v;
+    let v = null;
+    try {
+      const r = await fetch(`${XI_BASE}/v1/voices/${encodeURIComponent(voice)}/settings`, { headers: { 'xi-api-key': key }, signal: AbortSignal.timeout(4000) });
+      if (r.ok) {
+        const j = await r.json();
+        v = {};
+        for (const k of ['stability', 'similarity_boost', 'style', 'use_speaker_boost']) if (j[k] != null) v[k] = j[k];
+      }
+    } catch { /* hız uygulanmaz */ }
+    xiVsCache.set(voice, { at: Date.now(), v });
+    return v;
+  }
+
   app.post('/api/tts', async (req, res) => {
     const key = cfg('xiKey');
     const b = req.body || {};
@@ -896,7 +919,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     const model = cfg('xiModel');
     // Önbellek: aynı ses + model + metin bir kez üretilir, sonra diskten çalınır (kredi harcamaz).
     const cacheFile = cacheDir
-      ? path.join(cacheDir, crypto.createHash('sha256').update(`${voice}|${model}|${text}`).digest('hex') + '.mp3')
+      ? path.join(cacheDir, crypto.createHash('sha256').update(`${voice}|${model}|${b.voiceId ? 1 : speechRate()}|${text}`).digest('hex') + '.mp3')
       : null;
     if (cacheFile && fs.existsSync(cacheFile)) {
       res.status(200).set({ 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' });
@@ -907,6 +930,9 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     res.on('close', () => { if (!res.writableEnded) ac.abort(); });
     const base = { text, model_id: model };
     if (XI_LANG_MODELS.has(model)) base.language_code = 'tr';
+    // Konuşma hızı: sesin kendi ayarları korunup yalnızca hız değiştirilir (ElevenLabs 0.7–1.2 arası kabul eder)
+    const xr = b.voiceId ? 1 : Math.min(1.2, Math.max(0.7, speechRate()));
+    if (xr !== 1) { const vs = await xiVoiceSettings(key, voice); if (vs) base.voice_settings = { ...vs, speed: xr }; }
     const prev = typeof b.previousText === 'string' ? b.previousText.trim().slice(-400) : '';
     const call = (body) => fetch(`${XI_BASE}/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`, {
       method: 'POST',
@@ -918,6 +944,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       // Önceki cümle bağlam olarak verilir; tonlama cümleden cümleye kopmaz. Kabul edilmezse bağlamsız denenir.
       let r = await call(prev ? { ...base, previous_text: prev } : base);
       if (prev && (r.status === 400 || r.status === 422)) r = await call(base);
+      if (base.voice_settings && (r.status === 400 || r.status === 422)) { delete base.voice_settings; r = await call(base); }
       let switched = false;
       for (let attempt = 1; !r.ok && attempt <= 3; attempt++) {
         const body = await r.text().catch(() => '');
@@ -1054,7 +1081,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
 - İstersen cevabın başına ayrı bir satırda ekranda gösterilecek tek bir ikon koyabilirsin: [[{"tip":"ikon","ikon":"smile","baslik":"kısa başlık"}]]  İkonlar: sun, cloud, moon, wallet, globe, newspaper, cpu, rocket, heart-pulse, trophy, book-open, music, film, car, plane, coffee, utensils, clock, lightbulb, smile, star, info, message-circle, sparkles, monitor.
 
 # Araçlar
-- Hava (get_weather; şehir verilmezse ${cfg('homeCity')}), döviz ve altın (get_markets), haberler (get_news), kişi/yer/kavram (wiki_lookup), harita (show_map), rehber (find_contact, contact_action), uygulama ve site açma (open_app, open_url), zamanlayıcı (set_timer), ses ve medya (media_control), pencere/tam ekran/yakınlaştırma (window_control), uygulama kapatma (close_app), yazı yazma ve kısayol (keyboard), kilitle/uyku/kapat (system_power), bilgisayarda her türlü iş (run_command, PowerShell). "Yapamam" deme; araç yoksa run_command ile yap.
+- Hava (get_weather; şehir verilmezse ${cfg('homeCity')}), döviz ve altın (get_markets), haberler (get_news), kişi/yer/kavram (wiki_lookup), harita (show_map), rehber (find_contact, contact_action), uygulama, oyun, masaüstü klasörü ve site açma (open_app: ad söylenince sormadan hemen çağır; open_url), zamanlayıcı (set_timer), ses ve medya (media_control), pencere/tam ekran/yakınlaştırma (window_control), uygulama kapatma (close_app), yazı yazma ve kısayol (keyboard), kilitle/uyku/kapat (system_power), bilgisayarda her türlü iş (run_command, PowerShell). "Yapamam" deme; araç yoksa run_command ile yap.
 - "Haberi aç" denirse get_news sonucundaki url'yi open_url ile aç. "Canlı haber aç" denirse open_url ile https://www.youtube.com/results?search_query=canlı+haber (ya da istenen kanalın adıyla) aç. Ardından "büyüt / tam ekran" denirse window_control kullan (video için video_tam_ekran, sayfa için tam_ekran).
 - Güncel bilgi (hava, kur, haber) için mutlaka aracı kullan, rakam uydurma. Sohbet için araç kullanma, doğrudan konuş.
 - Bilgisayarda bir iş istenirse yap, sonra tek cümleyle söyle. Silme gibi geri alınamaz işlerde istek belirsizse önce sor.
@@ -1103,7 +1130,7 @@ Doğruluk: "sayi", "grafik" ve "harita"daki her rakam ve şehir araç çıktıs�
 # Araçlar
 - get_weather: hava soruları (şehir verilmezse kullanıcının şehri: ${cfg('homeCity')}). get_markets: döviz. wiki_lookup: kişi, yer, kurum, kavram; sayısal sorularda önce "sayi" sonra "kisi_yer" sahnesi. get_news: haberler. show_map: ekrandaki dünya haritasında ülke, şehir, mahalle, sokak ya da mekân gösterir; her konum/adres sorusunda bunu kullan, bulamazsa daha genel adla (ilçe, şehir) tekrar dene. find_contact ve contact_action: kullanıcının JARVIS rehberi (WhatsApp, arama, e-posta; mesajı kullanıcı gönderir).
 ${web ? '- web_search / web_fetch: diğer güncel bilgiler. Bunlardan gelen rakamları "sayi" veya "grafik" görseline koyma; sesle söyle.' : '- İnternette genel arama kapalı.'}
-- Bilgisayarın tam kontrolü sende: open_url, open_app (kurulu HER uygulama), close_app, keyboard (yazı yazma ve kısayollar), set_timer, media_control (ses/müzik), window_control (tam ekran, büyüt, yakınlaştır), system_power (kilitle, uyku, kapat) ve run_command (PowerShell: dosya, klasör, ayar, ağ, her şey) ile istenen her işi yaparsın.
+- Bilgisayarın tam kontrolü sende: open_url, open_app (kurulu HER uygulama, oyun, masaüstü kısayolu ve klasörü; kullanıcı bir ad söyleyip "aç" derse hiç sormadan hemen open_app çağır, bulunamazsa dönen benzer adlarla bir kez daha dene), close_app, keyboard (yazı yazma ve kısayollar), set_timer, media_control (ses/müzik), window_control (tam ekran, büyüt, yakınlaştır), system_power (kilitle, uyku, kapat) ve run_command (PowerShell: dosya, klasör, ayar, ağ, her şey) ile istenen her işi yaparsın.
 - "Yapamam", "erişimim yok", "elimde öyle bir araç yok" DEME. Hazır araç yoksa run_command ile PowerShell kullanarak yap; olmazsa başka bir yol dene, ancak hepsi başarısız olursa nedenini kısaca söyle. Birden çok adım gerekiyorsa sırayla hepsini yap (ör. uygulamayı aç → bekle → keyboard ile yaz → enter).
 - YouTube'da/Spotify'da bir şey çal denirse arama adresini open_url ile aç (ör. https://www.youtube.com/results?search_query=...), gerekirse window_control/keyboard ile devam et. "Haberi aç" denirse get_news sonucundaki url'yi open_url ile aç; "büyüt, tam ekran yap" denirse window_control kullan. ${cfg('confirmAlways') ? 'run_command her seferinde kullanıcı onayına sunulur.' : 'run_command onaysız çalışır; silme, biçimlendirme gibi geri alınamaz işlerde istek belirsizse önce sesli teyit iste ve yalnızca istenen dosyalara dokun.'}
 - Bir araç kullanmadan önce tek kısa cümle söyleyebilirsin; bitince sonucu kısaca bildir.
