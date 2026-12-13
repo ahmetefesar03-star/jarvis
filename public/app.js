@@ -384,7 +384,35 @@ const QUICK = [
   { re: new RegExp(`^sistem\\p{L}*( (bilgi|panel)\\p{L}*)? ${GO}$`, 'u'), act: () => openSys(), say: 'Sistem bilgisini açtım efendim.' },
   { re: new RegExp(`^(takvim\\p{L}*|saat(i|leri)?|d[üu]nya saat\\p{L}*) ${GO}$`, 'u'), act: () => openClock(), say: 'Takvimi açtım efendim.' },
   { re: /^(kapat|kapa|paneli kapat|pencereyi kapat|hepsini kapat|panelleri kapat|geri d[öo]n)$/u, when: () => anyPanelOpen(), act: () => closePanels(), say: 'Kapattım efendim.' },
+  // Konuşmayı yönetme: "dur" → susar, "devam et" → kaldığı yerden sürdürür, "tekrar söyle" → son cevabı baştan okur
+  { re: /^(dur|sus|durdur|yeter|kes|sessiz ol|tamam yeter|bekle|bir dakika|şşt|sus artık)$/u, act: () => {}, say: 'Peki efendim.', stop: true },
+  { re: /^(devam|devam et|devam eder misin|devam edebilirsin|kaldığın yerden devam( et)?|sen devam et|anlatmaya devam et|devam et bakalım)$/u, when: () => remainingAnswer().length > 3, long: () => remainingAnswer() },
+  { re: /^(tekrar et|tekrar söyle|tekrarla|tekrarlar mısın|bir daha söyle|bir daha söyler misin|baştan (söyle|anlat|başla|oku)|ne dedin|ne demiştin|anlamadım tekrar(la)?)$/u, when: () => lastAnswer.text.trim().length > 3, long: () => lastAnswer.text },
 ];
+// Son cevap ve ne kadarının sesli okunduğu ("devam et" kaldığı cümleden sürdürür)
+const lastAnswer = { text: '', said: 0, cur: 0 };
+function trackSaid(t) { lastAnswer.said = lastAnswer.cur; lastAnswer.cur += String(t || '').length; }
+function remainingAnswer() {
+  const t = lastAnswer.text;
+  if (!t || lastAnswer.cur >= t.replace(/\s+$/, '').length) return '';
+  // yarıda kalan cümleyi de baştan oku: son okunmaya başlanan parçanın başından
+  return t.slice(Math.min(lastAnswer.said, t.length)).trim();
+}
+async function speakLong(text, my) {
+  setBot('');
+  setState('konusuyor');
+  const done = speaker.begin();
+  lastAnswer.text = text; lastAnswer.said = 0; lastAnswer.cur = 0;
+  speaker.onStart = () => { if (my === session) setState('konusuyor'); };
+  speaker.onIdle = null;
+  speaker.onSay = (t, sec) => { trackSaid(t); if (my === session) revealPush(t, sec); };
+  speaker.push(text);
+  speaker.end();
+  await done;
+  if (my !== session) return;
+  revealFinish(text);
+  listenTurn();
+}
 const PANEL_IDS = ['map-modal', 'wx-modal', 'fx-modal', 'sys-modal', 'clock-modal', 'contacts-modal'];
 const anyPanelOpen = () => PANEL_IDS.some((id) => $(id) && !$(id).hidden);
 function closePanels() { closeMap(); closeWeather(); closeFx(); closeSys(); closeClock(); closeContacts(); }
@@ -404,6 +432,7 @@ async function handleUserText(text, my) {
     lastActive = Date.now();
     showNotice('');
     setYou(text);
+    if (qc.long) { const body = qc.long(); speakLong(body, my); return; }
     try { qc.act(); } catch (err) { console.error(err); }
     setBot(qc.say);
     speaker.announce(qc.say);
@@ -473,7 +502,8 @@ async function handleUserText(text, my) {
   const spoken = speaker.begin();
   speaker.onStart = () => { if (my === session) setState('konusuyor'); };
   speaker.onIdle = () => { if (my === session && !turnDone) setState('dusunuyor'); };
-  speaker.onSay = (t, sec) => { if (my === session) revealPush(t, sec); };
+  lastAnswer.text = ''; lastAnswer.said = 0; lastAnswer.cur = 0;
+  speaker.onSay = (t, sec) => { trackSaid(t); if (my === session) revealPush(t, sec); };
   let visualTurn = false;
 
   let shown = '';
@@ -482,6 +512,7 @@ async function handleUserText(text, my) {
     switch (ev.t) {
       case 'text':
         shown += ev.v; // ekrana, sesle birlikte speaker.onSay yazar
+        lastAnswer.text = shown;
         speaker.push(ev.v);
         break;
       case 'status':
@@ -656,13 +687,35 @@ engine.onDebug = (m) => {
   debugEl.textContent =
     `tepe: ${m.peak.toFixed(3)} · eşik: ${m.threshold.toFixed(3)} · taban: ${m.floor.toFixed(4)}${lastClapText}`;
 };
+// Mikrofon koparsa (kablo çıktı, Bluetooth kulaklık uyudu, sürücü yeniden başladı) kendiliğinden yeniden bağlanır.
+let micRetry = 0;
+let micRetryTimer = 0;
+async function reconnectMic() {
+  clearTimeout(micRetryTimer);
+  if (micOff || !overlay.hidden) return;
+  engine.stop();
+  try {
+    await engine.start();
+    engine.setSensitivity(sens.value);
+    if (micRetry) showNotice('🎙️ Mikrofon yeniden bağlandı.');
+    micRetry = 0;
+  } catch {
+    micRetry++;
+    if (micRetry === 1) showNotice('🎙️ Mikrofon bağlantısı koptu, yeniden bağlanmaya çalışıyorum…');
+    micRetryTimer = setTimeout(reconnectMic, micRetry < 20 ? 3000 : 15000); // ilk dakika sık, sonra seyrek dene
+  }
+}
 engine.onEnded = () => {
   goSleep();
-  startErr.textContent = 'Mikrofon bağlantısı kesildi. Sayfayı yenileyip tekrar başlatın.';
-  startErr.hidden = false;
-  overlay.hidden = false;
-  startBtn.disabled = true;
+  if (micOff) return;
+  micRetry = Math.max(micRetry, 1);
+  showNotice('🎙️ Mikrofon bağlantısı koptu, yeniden bağlanıyorum…');
+  micRetryTimer = setTimeout(reconnectMic, 1000);
 };
+// Yeni mikrofon takılınca (ya da çıkarılınca) bekleyen yeniden bağlanma hemen denenir
+if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+  navigator.mediaDevices.addEventListener('devicechange', () => { if (micRetry) { micRetryTimer = setTimeout(reconnectMic, 700); } });
+}
 
 // ---------- Başlat ----------
 function errorMessage(err) {
@@ -1104,6 +1157,8 @@ function notePhone(h) {
 
 async function openSettings() {
   settingsMessage('');
+  refreshMemory();
+  refreshStatus();
   refreshPhone();
   fillDevices();
   refreshXiStatus();
@@ -2457,6 +2512,58 @@ const MIC_SENS_KEY = 'jarvis.micSens';
 recognizer.sens = Number(pref(MIC_SENS_KEY, '0.12')) || 0.12;
 $('set-mic-sens').value = String(recognizer.sens);
 $('set-mic-sens').addEventListener('change', (e) => { setPref(MIC_SENS_KEY, e.target.value); recognizer.sens = Number(e.target.value) || 0.12; });
+// Cümle sonu için beklenen sessizlik (ms): kısa duraklamalarda söz kesilmesin
+// ---------- Hafıza ve sistem durumu (ayarlar) ----------
+const postApi = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+async function refreshMemory() {
+  const ul = $('mem-list');
+  try {
+    const m = await (await fetch('/api/memory')).json();
+    ul.textContent = '';
+    if (!m.bilgiler.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = 'Henüz bir şey kaydedilmedi.'; ul.append(li); }
+    for (const b of m.bilgiler.slice().reverse()) {
+      const li = document.createElement('li');
+      const sp = document.createElement('span'); sp.textContent = b.metin;
+      const del = document.createElement('button'); del.type = 'button'; del.textContent = 'Sil'; del.title = 'Bu bilgiyi unut';
+      del.onclick = async () => { await postApi('/api/memory/delete', { id: b.id }); refreshMemory(); };
+      li.append(sp, del); ul.append(li);
+    }
+    $('mem-summary').textContent = `${m.son.length} son konuşma kayıtlı${m.ozet ? ' · eski konuşmaların özeti var' : ''}.`;
+  } catch { ul.textContent = 'Hafıza okunamadı.'; }
+}
+$('mem-add-btn').addEventListener('click', async () => {
+  const v = $('mem-new').value.trim();
+  if (!v) return;
+  const r = await postApi('/api/memory/add', { text: v });
+  if (!r.ok) settingsMessage((await r.json().catch(() => ({}))).message || 'Eklenemedi.', 'err');
+  else $('mem-new').value = '';
+  refreshMemory();
+});
+$('mem-new').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('mem-add-btn').click(); } });
+$('mem-forget').addEventListener('click', async () => { if (!confirm('Konuşma geçmişi ve özeti silinsin mi? (Kalıcı bilgiler kalır)')) return; await postApi('/api/memory/forget-history'); refreshMemory(); });
+$('mem-clear').addEventListener('click', async () => { if (!confirm('Jarvis\'in sizin hakkınızda hatırladığı TÜM bilgiler silinsin mi?')) return; await postApi('/api/memory/delete', { all: true }); refreshMemory(); });
+async function refreshStatus() {
+  const el = $('sys-status');
+  try {
+    const s = await (await fetch('/api/status')).json();
+    const use = Object.entries(s.kullanimBugun || {}).map(([k, v]) => `${k.replace(':istek', '')}: ${v}`).join(', ') || 'henüz yok';
+    const down = Object.entries(s.kapali || {}).filter(([, v]) => v > 0).map(([k, v]) => `${k} (${v} sn)`).join(', ') || 'yok';
+    el.textContent = [
+      `Sürüm ${s.surum || '?'} · ${s.calismaSuresiDk} dk'dır açık · bellek ${s.bellekMB} MB`,
+      `Bugünkü kullanım: ${use}`,
+      `Geçici olarak devre dışı: ${down}`,
+      `Hafıza: ${s.hafiza.bilgi} bilgi, ${s.hafiza.tur} konuşma · takip: ${s.takip}`,
+      s.sonHatalar && s.sonHatalar.length ? `Son hatalar:\n${s.sonHatalar.map((h) => '• ' + h.replace(/^\S+ /, '')).join('\n')}` : 'Son hata yok.',
+      s.logDosyasi ? `Ayrıntılı kayıt: ${s.logDosyasi}` : '',
+    ].filter(Boolean).join('\n');
+  } catch { el.textContent = 'Durum alınamadı.'; }
+}
+$('sys-status-btn').addEventListener('click', refreshStatus);
+
+const PAUSE_KEY = 'jarvis.pauseMs';
+recognizer.pauseMs = Number(pref(PAUSE_KEY, '1300')) || 1300;
+$('set-pause').value = String(recognizer.pauseMs);
+$('set-pause').addEventListener('change', (e) => { setPref(PAUSE_KEY, e.target.value); recognizer.pauseMs = Number(e.target.value) || 1300; });
 let micMeterRaf = 0;
 function micMeter(on) {
   cancelAnimationFrame(micMeterRaf);

@@ -297,6 +297,16 @@
   }
   let bargeNow = false;
 
+  const UNF = new Set(['ve', 'veya', 'ya', 'ile', 'ama', 'fakat', 'ancak', 'çünkü', 'yani', 'şey', 'mesela', 'örneğin', 'sonra', 'ki', 'için', 'gibi', 'kadar', 'eğer', 'hem', 'bir', 'bu', 'şu', 'daha', 'en', 'çok', 'benim', 'senin', 'bana', 'beni', 'onu', 'bunu', 'şunu', 'hangi', 'ayrıca', 'hatta', 'yoksa']);
+  function unfinished(text) {
+    const t = String(text || '').trim();
+    if (/(,|…|\.\.\.|-|:)\s*$/.test(t)) return true;
+    const w = (t.toLocaleLowerCase('tr-TR').replace(/[.!?;"']+$/u, '').match(/[\p{L}']+$/u) || [''])[0];
+    if (!w) return false;
+    if (UNF.has(w)) return true;
+    return w.length > 4 && /(r|y|maz|mez)(sa|se)$|(ınca|ince|unca|ünce)$|(ıp|ip|up|üp)$|(arak|erek)$|(dığında|diğinde|duğunda|düğünde)$/u.test(w);
+  }
+
   // Bir konuşmayı dinler: { samples, rate } ya da (konuşulmadıysa) null
   function listenOnce(opts) {
     return new Promise((resolve) => {
@@ -339,8 +349,8 @@
           peak = lv > peak ? peak + (lv - peak) * 0.4 : peak - (peak - lv) * 0.004;
           const quiet = lv < th - 0.05 || (peak - base > 0.2 && lv < base + (peak - base) * 0.42);
           silent = quiet ? silent + ms : 0;
-          if (silent >= (t - heardT > 4000 ? 1500 : 1100)) done(true);
-          else if (t - heardT > 15000) done(true);
+          if (silent >= (t - heardT > 5000 ? 1550 : 1300)) done(true); // kısa duraklamada söz kesilmesin
+          else if (t - heardT > 30000) done(true);
         },
       };
     });
@@ -417,7 +427,20 @@
       idle = 0;
       setTalk('anlasiliyor', 'Anlaşılıyor…');
       let text = '';
-      try { text = await stt(rec); } catch (e) {
+      try {
+        text = await stt(rec);
+        // Cümle yarım kaldıysa ("… ve", "… ama", "… olursa"): biraz daha dinle, hepsini birlikte yazıya çevir
+        for (let k = 0; k < 2 && text && unfinished(text) && convo && run === convoRun; k++) {
+          setTalk('dinliyor', 'Dinliyorum… devam edin');
+          const more = await listenOnce({ wait: 2500, barge: false });
+          if (!more) break;
+          const all = new Float32Array(rec.samples.length + more.samples.length);
+          all.set(rec.samples); all.set(more.samples, rec.samples.length);
+          rec.samples = all;
+          setTalk('anlasiliyor', 'Anlaşılıyor…');
+          text = await stt(rec);
+        }
+      } catch (e) {
         setTalk('', e.message, true);
         await new Promise((r) => setTimeout(r, 2500));
         continue;

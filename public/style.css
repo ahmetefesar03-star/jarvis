@@ -560,3 +560,14 @@ body.cam-big-on .col-left { transform: none; z-index: 80; overflow: visible; }
 #mic-meter-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--accent); transition: width .06s linear; }
 #mic-meter-bar.hot { background: #8fd19e; }
 #mic-meter-th { position: absolute; top: -2px; bottom: -2px; width: 2px; left: 0; background: #e0a46a; }
+
+/* Hafıza ve sistem durumu (ayarlar) */
+.mem-list { list-style: none; margin: 6px 0; padding: 0; max-height: 220px; overflow-y: auto; }
+.mem-list li { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 13px; }
+.mem-list li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.mem-list li button { flex: none; background: none; border: 1px solid rgba(255,255,255,0.15); color: inherit; border-radius: 6px; padding: 1px 8px; cursor: pointer; }
+.mem-list li button:hover { border-color: var(--accent); }
+.mem-list .empty { opacity: 0.6; }
+.mem-add { display: flex; gap: 6px; margin: 6px 0; }
+.mem-add input { flex: 1; min-width: 0; }
+.sys-status { white-space: pre-wrap; font-size: 12px; line-height: 1.5; max-height: 240px; overflow-y: auto; margin: 6px 0; opacity: 0.85; }

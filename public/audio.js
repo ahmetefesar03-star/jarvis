@@ -23,6 +23,7 @@ export class AudioEngine {
   pcmNow() { return this.ringPos; }
   // [from, to) aralığındaki örnekler (tampondan taşmış kısım atlanır)
   pcmRange(from, to = this.ringPos) {
+    if (!this.ring) return new Float32Array(0); // mikrofon kapatıldı / yeniden bağlanıyor
     const size = this.ring.length;
     from = Math.max(from, to - size + 1, 0);
     const out = new Float32Array(Math.max(0, to - from));

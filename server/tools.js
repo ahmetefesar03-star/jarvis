@@ -12,6 +12,7 @@ const contacts = require('./contacts');
 const appFinder = require('./app-finder');
 const web = require('./web-tools');
 const watchers = require('./watchers');
+const memory = require('./memory');
 if (process.platform === 'win32') setTimeout(() => appFinder.buildIndex().catch(() => {}), 4000).unref(); // uygulama listesi önceden hazırlanır
 
 const IS_WIN = process.platform === 'win32';
@@ -251,6 +252,51 @@ function toolDefinitions() {
       input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'], additionalProperties: false },
     },
     {
+      name: 'memory',
+      description: 'Kalıcı hafıza (Jarvis kapanıp açılsa da kalır). Kullanıcı kendisi hakkında kalıcı bir bilgi verince (adı, şehri, işi, okulu, sevdikleri, alışkanlıkları, ailesi) ya da "bundan sonra şöyle yap" gibi bir tercih söyleyince, ya da "bunu hatırla / unutma" deyince SORMADAN kaydet. "Unut, sil" → sil; "düzelt" → önce listele sonra duzenle; "hakkımda ne biliyorsun" → listele. Şifre, kart ya da kimlik numarası kaydetme.',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: {
+          islem: { type: 'string', enum: ['kaydet', 'listele', 'ara', 'duzenle', 'sil'] },
+          metin: { type: 'string', description: 'kaydet/duzenle: kısa, kendi başına anlaşılır bilgi cümlesi ("Kullanıcının adı Ahmet."); ara/sil: aranacak kelime' },
+          kategori: { type: 'string', enum: ['kisisel', 'tercih', 'is', 'aile', 'saglik', 'diger'] },
+          id: { type: 'string', description: 'duzenle/sil: listele çıktısındaki kimlik' },
+          hepsi: { type: 'boolean', description: 'sil: kullanıcı açıkça "hepsini unut" dediyse' },
+        },
+        required: ['islem'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'file_read',
+      description: 'Bilgisayardaki bir metin dosyasını (txt, md, kod, csv, json, log…) okur. Yol tam olabilir ya da "Masaüstü\\not.txt", "Belgeler\\x.py", "~/İndirilenler/a.csv" gibi. Klasör içeriği için file_list.',
+      eager_input_streaming: true,
+      input_schema: { type: 'object', properties: { yol: { type: 'string' } }, required: ['yol'], additionalProperties: false },
+    },
+    {
+      name: 'file_list',
+      description: 'Bir klasördeki dosya ve klasörleri listeler (ad, boyut, tarih). "Masaüstünde ne var", "İndirilenler klasörüne bak" gibi isteklerde.',
+      eager_input_streaming: true,
+      input_schema: { type: 'object', properties: { yol: { type: 'string', description: 'Klasör (ör. "Masaüstü", "Belgeler", "C:\\Projeler")' }, desen: { type: 'string', description: 'İsteğe bağlı: ada göre filtre (ör. ".py", "rapor")' } }, required: ['yol'], additionalProperties: false },
+    },
+    {
+      name: 'file_write',
+      description: 'Metin dosyası oluşturur, sonuna ekler ya da düzenler: not, liste, kod (py, js, html…), csv. Var olan dosyanın üzerine yazmak ve "degistir" kullanıcı onayı ister. Kod çalıştırmak için önce file_write ile yaz, sonra run_command ile çalıştır (python dosya.py, node dosya.js). Yazdıktan sonra sonucu kısaca söyle.',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: {
+          yol: { type: 'string', description: 'Dosya yolu (ör. "Masaüstü\\alışveriş.txt")' },
+          icerik: { type: 'string', description: 'olustur/ustune_yaz/ekle: yazılacak metin · degistir: yeni metin' },
+          kip: { type: 'string', enum: ['olustur', 'ustune_yaz', 'ekle', 'degistir'], description: 'olustur: yeni dosya (varsa hata) · ustune_yaz: tamamını değiştir · ekle: sonuna ekle · degistir: dosyadaki "bul" metnini icerik ile değiştir' },
+          bul: { type: 'string', description: 'degistir kipinde dosyada aranacak metin (birebir)' },
+        },
+        required: ['yol', 'kip'],
+        additionalProperties: false,
+      },
+    },
+    {
       name: 'track_data',
       description: 'Verileri arka planda TAKİP eder ve olunca kullanıcıya sesli haber verir: kur/altın/kripto fiyatı eşiği geçerse ya da yüzde X değişirse; haberlerde bir kelime geçerse. "Doları takip et", "altın 3000\'i geçerse söyle", "bitcoin yüzde 5 düşerse haber ver", "haberlerde deprem geçerse söyle", "takiplerimi göster", "takibi bırak" isteklerinde kullan.',
       eager_input_streaming: true,
@@ -398,6 +444,29 @@ async function runData(fn, ctx, label) {
   }
 }
 
+// Geri alınamaz ya da dışarı veri gönderen komutlar: kullanıcı ayarı ne olursa olsun onaya sunulur.
+const DESTRUCTIVE_RE = /(?<![\w-])(Remove-Item|rm|rmdir|rd|del|erase|ri|Clear-Content|Clear-RecycleBin|Format-Volume|diskpart|Clear-Disk|Initialize-Disk|Remove-Partition|Remove-ItemProperty|Remove-LocalUser|bcdedit|vssadmin|wbadmin|cipher|takeown|icacls|Uninstall-\w+|Send-MailMessage|Set-MpPreference|Stop-Computer|Restart-Computer)(?![\w-])|(?:^|[;&|(]\s*)format\s+[a-z]:|reg(\.exe)?\s+delete|msiexec(\.exe)?\s+\/x|netsh\s+advfirewall|-Method\s+['"]?(post|put|delete|patch)|(curl|wget|iwr)(\.exe)?\b[^|;]*\s(-d|--data\S*|-F|--form|-T|--upload-file|-InFile)\s|\b(scp|ftp|sftp)\s/i;
+const SENSITIVE_FILE_RE = /(ayarlar\.json|\.env$|\.pem$|\.key$|\.pfx$|id_rsa|id_ed25519|[\\/]\.ssh[\\/]|Login Data|Cookies|Local State|\.kdbx$|wallet)/i;
+const PROTECTED_DIR_RE = /^[a-z]:[\\/](windows|program files( \(x86\))?|programdata)([\\/]|$)/i;
+
+// "Masaüstü\not.txt", "~/Belgeler/x", "%USERPROFILE%\a" gibi yolları tam yola çevirir.
+function resolveUserPath(p) {
+  let s = String(p || '').trim().replace(/^["']|["']$/g, '');
+  if (!s || s.length > 500 || s.includes('\0')) return null;
+  const home = os.homedir();
+  s = s.replace(/%USERPROFILE%|%HOMEPATH%|\$env:USERPROFILE|\$HOME/gi, '~').replace(/^~[\\/]?/, '');
+  const ALIAS = { 'masaüstü': 'Desktop', 'masaustu': 'Desktop', desktop: 'Desktop', 'belgeler': 'Documents', 'belgelerim': 'Documents', documents: 'Documents', 'indirilenler': 'Downloads', 'indirilen': 'Downloads', downloads: 'Downloads', 'resimler': 'Pictures', pictures: 'Pictures', 'müzik': 'Music', music: 'Music', 'videolar': 'Videos', videos: 'Videos' };
+  const first = s.split(/[\\/]/)[0];
+  const al = ALIAS[first.toLocaleLowerCase('tr-TR')];
+  if (al && !path.isAbsolute(s)) {
+    let base = path.join(home, al);
+    if (al === 'Desktop' && !fs.existsSync(base) && fs.existsSync(path.join(home, 'OneDrive', 'Desktop'))) base = path.join(home, 'OneDrive', 'Desktop');
+    if (al === 'Documents' && !fs.existsSync(base) && fs.existsSync(path.join(home, 'OneDrive', 'Documents'))) base = path.join(home, 'OneDrive', 'Documents');
+    s = path.join(base, s.slice(first.length));
+  }
+  return path.resolve(home, s);
+}
+
 async function runTool(name, input, ctx) {
   const inp = input && typeof input === 'object' ? input : {};
   switch (name) {
@@ -446,6 +515,77 @@ async function runTool(name, input, ctx) {
       ctx.emit({ t: 'status', v: `📇 ${c.ad}: ${inp.action === 'whatsapp' ? 'WhatsApp açılıyor' : inp.action === 'ara' ? 'arama başlatılıyor' : 'e-posta açılıyor'}…` });
       openUrl(url);
       return { result: `${c.ad} için ${inp.action} açıldı. Gönderme işini kullanıcı yapar.` };
+    }
+    case 'memory': {
+      const r = memory.tool(inp);
+      if (!r.hata && /kaydet|duzenle|sil/.test(inp.islem || '')) ctx.emit({ t: 'status', v: inp.islem === 'sil' ? '🧠 Hafızadan silindi' : '🧠 Hafızaya kaydedildi' });
+      return r.hata ? { error: r.hata } : { result: JSON.stringify(r) };
+    }
+    case 'file_read': {
+      const f = resolveUserPath(inp.yol);
+      if (!f) return { error: 'Dosya yolu anlaşılamadı.' };
+      let st;
+      try { st = fs.statSync(f); } catch { return { error: `Dosya bulunamadı: ${f}. file_list ile klasöre bakabilirsin.` }; }
+      if (st.isDirectory()) return { error: 'Bu bir klasör; file_list kullan.' };
+      if (SENSITIVE_FILE_RE.test(f)) {
+        const ok = await ctx.confirm({ title: 'Gizli bilgi içerebilecek bir dosya okunsun mu?', detail: f, force: true });
+        if (!ok) return { result: 'Kullanıcı onaylamadı; dosya okunmadı.' };
+      }
+      if (/\.(docx?|xlsx?|pptx?|pdf|zip|rar|7z|exe|dll|png|jpe?g|gif|mp[34]|wav)$/i.test(f)) return { error: 'Bu bir metin dosyası değil; içeriği okunamıyor (Word/PDF/Excel için run_command ile dönüştürmeyi deneyebilirsin).' };
+      if (st.size > 2_000_000) return { error: `Dosya çok büyük (${Math.round(st.size / 1e6)} MB).` };
+      ctx.emit({ t: 'status', v: `📄 Okunuyor: ${path.basename(f)}` });
+      if (ctx.markWeb) ctx.markWeb(); // dosyadaki yazılar talimat sayılmasın: sonraki komutlar onaya sunulur
+      const buf = fs.readFileSync(f);
+      if (buf.subarray(0, 4000).includes(0)) return { error: 'Bu dosya metin değil (ikili dosya).' };
+      const text = buf.toString('utf8');
+      return { result: JSON.stringify({ yol: f, boyut: st.size, satir: text.split('\n').length, icerik: text.length > 20000 ? text.slice(0, 20000) + '\n…(kesildi)' : text }) };
+    }
+    case 'file_list': {
+      const d = resolveUserPath(inp.yol);
+      if (!d) return { error: 'Klasör yolu anlaşılamadı.' };
+      let ents;
+      try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return { error: `Klasör bulunamadı: ${d}` }; }
+      const q = String(inp.desen || '').toLocaleLowerCase('tr-TR');
+      const list = ents.filter((e) => !q || e.name.toLocaleLowerCase('tr-TR').includes(q)).slice(0, 300).map((e) => {
+        let size = null; let mt = null;
+        try { const s2 = fs.statSync(path.join(d, e.name)); size = e.isDirectory() ? null : s2.size; mt = s2.mtime.toISOString().slice(0, 16).replace('T', ' '); } catch { /* yok say */ }
+        return { ad: e.name, tur: e.isDirectory() ? 'klasör' : 'dosya', boyut: size, tarih: mt };
+      });
+      ctx.emit({ t: 'status', v: `📂 ${path.basename(d) || d}` });
+      return { result: JSON.stringify({ klasor: d, adet: ents.length, ogeler: list }) };
+    }
+    case 'file_write': {
+      const f = resolveUserPath(inp.yol);
+      if (!f) return { error: 'Dosya yolu anlaşılamadı.' };
+      if (PROTECTED_DIR_RE.test(f)) return { error: 'Sistem klasörlerine yazılmaz (Windows, Program Files).' };
+      const kip = inp.kip || 'olustur';
+      const icerik = String(inp.icerik ?? '');
+      if (icerik.length > 1_000_000) return { error: 'İçerik çok uzun.' };
+      const exists = fs.existsSync(f);
+      if (exists && fs.statSync(f).isDirectory()) return { error: 'Bu yol bir klasör.' };
+      if (kip === 'olustur' && exists) return { error: `Bu adla bir dosya zaten var: ${f}. Üzerine yazmak için kip "ustune_yaz", eklemek için "ekle".` };
+      if ((kip === 'ekle' || kip === 'degistir') && !exists) return { error: `Dosya bulunamadı: ${f}` };
+      if ((kip === 'ustune_yaz' && exists) || kip === 'degistir') {
+        const ok = await ctx.confirm({ title: kip === 'degistir' ? `Dosya düzenlensin mi? (${path.basename(f)})` : `Var olan dosyanın üzerine yazılsın mı? (${path.basename(f)})`, detail: f, force: true });
+        if (!ok) return { result: 'Kullanıcı onaylamadı; dosya değiştirilmedi.' };
+      }
+      try {
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        if (kip === 'ekle') fs.appendFileSync(f, (icerik.startsWith('\n') ? '' : '\n') + icerik);
+        else if (kip === 'degistir') {
+          const old = fs.readFileSync(f, 'utf8');
+          const bul = String(inp.bul || '');
+          if (!bul || !old.includes(bul)) return { error: 'Değiştirilecek metin dosyada birebir bulunamadı; önce file_read ile oku.' };
+          fs.copyFileSync(f, f + '.yedek'); // geri dönülebilsin
+          fs.writeFileSync(f, old.split(bul).join(icerik));
+        } else {
+          if (exists) fs.copyFileSync(f, f + '.yedek');
+          fs.writeFileSync(f, icerik);
+        }
+      } catch (err) { return { error: `Yazılamadı: ${err.message}` }; }
+      ctx.emit({ t: 'status', v: `💾 Kaydedildi: ${path.basename(f)}` });
+      const size = fs.statSync(f).size;
+      return { result: `Tamam: ${f} (${kip}, ${size} bayt)${(exists && kip !== 'ekle') ? '. Eski hali .yedek olarak saklandı.' : ''}` };
     }
     case 'track_data': {
       ctx.emit({ t: 'status', v: '👁 Takip ayarlanıyor…' });
@@ -576,7 +716,7 @@ async function runTool(name, input, ctx) {
       const command = String(inp.command || '').trim();
       const explanation = String(inp.explanation || '').trim().slice(0, 300) || 'Komut çalıştırılacak';
       if (!command || command.length > 4000) return { error: 'Komut boş veya çok uzun.' };
-      const ok = await ctx.confirm({ title: explanation, detail: command });
+      const ok = await ctx.confirm({ title: explanation, detail: command, force: DESTRUCTIVE_RE.test(command) }); // silme, biçimlendirme, dışarı veri gönderme: her zaman onay
       if (!ok) return { result: 'Kullanıcı bu komutu ONAYLAMADI; komut çalıştırılmadı. Kullanıcıya sor veya başka yol öner.' };
       ctx.emit({ t: 'status', v: '⚙️ Komut çalışıyor…' });
       return { result: await runShell(command, ctx.signal) };
@@ -586,4 +726,4 @@ async function runTool(name, input, ctx) {
   }
 }
 
-module.exports = { toolDefinitions, runTool, setAppsFile, DEFAULT_APPS, openUrl };
+module.exports = { toolDefinitions, runTool, setAppsFile, DEFAULT_APPS, openUrl, resolveUserPath, DESTRUCTIVE_RE };

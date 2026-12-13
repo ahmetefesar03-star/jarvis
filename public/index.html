@@ -496,6 +496,14 @@
             <option value="0.05">Çok yüksek</option>
           </select>
         </label>
+        <label class="field">Sözümü bitirmemi bekle
+          <select id="set-pause">
+            <option value="900">Kısa (hızlı cevap)</option>
+            <option value="1300">Normal</option>
+            <option value="1800">Uzun (düşünerek konuşuyorum)</option>
+            <option value="2500">Çok uzun</option>
+          </select>
+        </label>
         <button id="mic-test" type="button" class="wide">🎙️ Mikrofonu test et (konuşun, ne duyduğunu yazar)</button>
         <div class="mic-meter"><div id="mic-meter-bar"></div><div id="mic-meter-th"></div></div>
         <p id="mic-test-line" class="test-line"></p>
@@ -504,6 +512,22 @@
         <label class="check"><input id="set-wakeword" type="checkbox" checked> Uykudayken "Jarvis" deyince uyansın (ör. "Jarvis, haritayı aç")</label>
         <label class="check"><input id="set-barge" type="checkbox" checked> Jarvis konuşurken sözünü kesebileyim (konuşmaya başlayınca susup sizi dinler)</label>
         <p id="cam-msg" class="test-line"></p>
+      </section>
+
+      <section>
+        <h3>Hafıza <span class="sub2">(Jarvis'in sizin hakkınızda hatırladıkları)</span></h3>
+        <p class="help">"Bunu hatırla", "adımı unut", "hakkımda ne biliyorsun" diyerek sesle de yönetebilirsiniz. Şifre ve kart bilgisi kaydedilmez.</p>
+        <ul id="mem-list" class="mem-list"></ul>
+        <div class="mem-add"><input id="mem-new" type="text" maxlength="300" autocomplete="off" placeholder="Elle bilgi ekle (ör. Kahvemi şekersiz içerim)"><button id="mem-add-btn" type="button">Ekle</button></div>
+        <p id="mem-summary" class="help"></p>
+        <button id="mem-forget" type="button" class="wide">Konuşma geçmişini ve özetini sil</button>
+        <button id="mem-clear" type="button" class="wide">Tüm kalıcı bilgileri sil</button>
+      </section>
+
+      <section>
+        <h3>Sistem durumu</h3>
+        <pre id="sys-status" class="sys-status">Yükleniyor…</pre>
+        <button id="sys-status-btn" type="button" class="wide">Yenile</button>
       </section>
 
       <section>

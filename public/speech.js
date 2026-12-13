@@ -72,25 +72,97 @@ export class CloudRecognizer {
       };
 
       rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-      rec.onstop = async () => {
-        this.active = null;
-        if (aborted || !heard) return resolve('');
-        // Uyku modunda çok kısa sesler (tık, kapı, öksürük) yazıya çevrilmez
-        if (opts.wake && performance.now() - heardT - silentMs < 350) return resolve('');
+
+      // Konuşmadan önceki uzun sessizlik gönderilmez (daha hızlı tanıma, daha az "uydurma" cümle)
+      const rangeFrom = () => (heardAt ? Math.max(pcmFrom, heardAt - Math.round(eng.pcmRate * 0.8)) : pcmFrom);
+      const sttPost = async (body, type, signal) => {
+        const r = await fetch('/api/stt', { method: 'POST', headers: { 'Content-Type': type }, body, signal });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw Object.assign(new Error(j.message || 'stt'), { code: 'cloud', message: j.message });
+        return typeof j.text === 'string' ? j.text.trim() : '';
+      };
+      const sttPcm = (signal) => {
+        const pcm = eng.pcmRange(rangeFrom());
+        if (!pcm.length) return Promise.resolve(''); // mikrofon kapandı: gönderilecek ses yok
+        return sttPost(encodeWav(pcm, eng.pcmRate), 'audio/wav', signal);
+      };
+
+      // Erken tanıma: kısa bir duraklamada kayıt arka planda yazıya çevrilmeye başlar. Konuşma sürerse sonucu atılır;
+      // gerçekten susulduysa hazır sonuç kullanılır (beklemeden cevap, ama söz de kesilmez).
+      let spec = null; // { p, ctl }
+      const dropSpec = () => { if (spec) { try { spec.ctl.abort(); } catch { /* yok say */ } spec = null; } };
+      let extendLeft = opts.wake ? 0 : 2; // yarım cümlede en fazla 2 kez daha dinlenir
+      let extending = 0;                  // yarım cümle sonrası bekleme süresi (ms), 0 = beklemiyor
+      let lastText = '';
+      let resolving = false;
+
+      const finalize = async () => {
+        // PCM ile: kayıt durmaz, gerekirse dinlemeye geri dönülebilir
+        if (resolving) return;
+        resolving = true;
+        if (opts.wake && performance.now() - heardT - silentMs < 350) { stopAll(); return resolve(''); }
         if (opts.onSend) opts.onSend();
-        if (onInterim) onInterim('Anlaşılıyor…');
+        const sp = spec;
+        const fail = (e) => { stopAll(); reject(e && e.code ? e : Object.assign(new Error('stt'), { code: 'cloud', message: 'Konuşma tanımaya ulaşılamadı.' })); };
+        let text = '';
         try {
-          const type = (rec.mimeType || 'audio/webm').split(';')[0];
-          // Konuşmadan önceki uzun sessizlik gönderilmez (daha hızlı tanıma, daha az "uydurma" cümle)
-          const from = heardAt ? Math.max(pcmFrom, heardAt - Math.round(eng.pcmRate * 0.8)) : pcmFrom;
-          const body = usePcm ? encodeWav(eng.pcmRange(from), eng.pcmRate) : new Blob(chunks, { type });
-          const r = await fetch('/api/stt', { method: 'POST', headers: { 'Content-Type': type }, body });
-          const j = await r.json().catch(() => ({}));
-          if (!r.ok) return reject(Object.assign(new Error(j.message || 'stt'), { code: 'cloud', message: j.message }));
-          resolve(typeof j.text === 'string' ? j.text.trim() : '');
-        } catch {
-          reject(Object.assign(new Error('stt'), { code: 'cloud', message: 'Konuşma tanımaya ulaşılamadı.' }));
+          text = sp ? await sp.p : await sttPcm();
+        } catch (err) {
+          if (aborted) { stopAll(); return resolve(''); }
+          if (silentMs === 0 && !finished) { resolving = false; return; } // yeniden konuşmaya başladı: dinlemeye devam
+          if (!sp || (err && err.code === 'cloud')) return fail(err);
+          try { text = await sttPcm(); } catch (e2) { return fail(e2); }
         }
+        if (spec === sp) spec = null;
+        if (aborted) { stopAll(); return resolve(''); }
+        // Konuşma tanınırken kullanıcı yeniden konuşmaya başladıysa: dinlemeye devam (sonuç atılır)
+        if (silentMs === 0 && !finished) { resolving = false; return; }
+        if (text && extendLeft > 0 && looksUnfinished(text) && performance.now() - heardT < 28000) {
+          extendLeft--;
+          lastText = text;
+          extending = 1;
+          resolving = false;
+          if (onInterim) onInterim('🎙️ … devam edin');
+          return;
+        }
+        stopAll();
+        if (onInterim && text) onInterim('Anlaşılıyor…');
+        resolve(text);
+      };
+      const stopAll = () => {
+        if (finished) { clearInterval(timer); return; }
+        finished = true;
+        this.hearing = false;
+        this.active = null;
+        clearInterval(timer);
+        dropSpec();
+      };
+
+      if (usePcm) {
+        rec.onstop = () => {
+          this.active = null;
+          if (aborted || !heard) { stopAll(); return resolve(''); }
+          if (!resolving) finalize();
+        };
+      } else {
+        rec.onstop = async () => {
+          this.active = null;
+          if (aborted || !heard) return resolve('');
+          if (opts.wake && performance.now() - heardT - silentMs < 350) return resolve('');
+          if (opts.onSend) opts.onSend();
+          if (onInterim) onInterim('Anlaşılıyor…');
+          try {
+            const type = (rec.mimeType || 'audio/webm').split(';')[0];
+            resolve(await sttPost(new Blob(chunks, { type }), type));
+          } catch (err) {
+            reject(err && err.code ? err : Object.assign(new Error('stt'), { code: 'cloud', message: 'Konuşma tanımaya ulaşılamadı.' }));
+          }
+        };
+      }
+
+      const hold = () => {
+        const p = this.pauseMs || 1300; // kullanıcı ayarı: cümle sonu için beklenen sessizlik
+        return performance.now() - heardT > 5000 ? p + 250 : p; // uzun konuşmada (düşünerek konuşurken) biraz daha sabırlı
       };
 
       timer = setInterval(() => {
@@ -106,21 +178,37 @@ export class CloudRecognizer {
             if (++above >= 3) { heard = true; this.hearing = true; heardT = performance.now(); heardAt = usePcm ? eng.pcmNow() : 0; peak = lv; if (onInterim) onInterim('🎙️ …'); }
           } else above = 0;
           if (elapsed > (opts.wake ? 30000 : 8000)) finish(); // hiç konuşulmadı
-        } else {
-          peak = lv > peak ? peak + (lv - peak) * 0.4 : peak - (peak - lv) * 0.004;
-          // Sessizlik: eşiğin altı YA DA konuşma seviyesinin belirgin altı (fan, TV gibi sürekli gürültüde de cümle sonu anlaşılır)
-          const quiet = lv < th - 0.05 || (peak - base > 0.2 && lv < base + (peak - base) * 0.42);
-          if (quiet) {
-            silentMs += 50;
-            // sustu: kısa cümlede 1,1 sn, uzun konuşmada (düşünerek konuşurken) 1,5 sn beklenir
-            if (silentMs >= (performance.now() - heardT > 4000 ? 1100 : 750)) finish(); // hızlı cevap: kısa cümlede 0,75 sn sessizlik yeter
-          } else silentMs = 0;
-          if (performance.now() - heardT > (opts.wake ? 9000 : 15000)) finish(); // en fazla 15 sn konuşma
+          return;
         }
-        if (elapsed > (opts.wake ? 40000 : 24000)) finish();
+        peak = lv > peak ? peak + (lv - peak) * 0.4 : peak - (peak - lv) * 0.004;
+        // Sessizlik: eşiğin altı YA DA konuşma seviyesinin belirgin altı (fan, TV gibi sürekli gürültüde de cümle sonu anlaşılır)
+        const quiet = lv < th - 0.05 || (peak - base > 0.2 && lv < base + (peak - base) * 0.42);
+        if (quiet) {
+          silentMs += 50;
+          if (usePcm) {
+            if (extending) {
+              // Yarım kalan cümle: biraz daha bekle, konuşma gelmezse duyulanı gönder
+              extending += 50;
+              if (extending >= 2200) { extending = 0; extendLeft = 0; this.hearing = false; stopAll(); if (onInterim) onInterim('Anlaşılıyor…'); resolve(lastText); }
+            } else if (!resolving) {
+              if (!spec && silentMs >= 550 && !opts.wake) { const ctl = new AbortController(); spec = { ctl, p: sttPcm(ctl.signal) }; spec.p.catch(() => {}); }
+              if (silentMs >= (opts.wake ? 900 : hold())) { this.hearing = false; finalize(); }
+            }
+          } else if (silentMs >= hold()) finish();
+        } else {
+          if (silentMs) { dropSpec(); this.hearing = true; }
+          silentMs = 0;
+          if (extending) { extending = 0; if (onInterim) onInterim('🎙️ …'); }
+        }
+        const maxTalk = opts.wake ? 9000 : 30000; // en fazla 30 sn tek seferde konuşma
+        if (performance.now() - heardT > maxTalk) { if (usePcm) { if (!resolving) { extendLeft = 0; finalize(); } } else finish(); }
+        if (elapsed > (opts.wake ? 40000 : 45000) && !resolving) { if (usePcm) { extendLeft = 0; extending = 0; finalize(); } else finish(); }
       }, 50);
 
-      this.active = { stop: finish, abort: () => { aborted = true; finish(); } };
+      this.active = {
+        stop: () => { if (usePcm) { if (!heard) { stopAll(); resolve(''); } else if (!resolving) { extendLeft = 0; extending = 0; finalize(); } } else finish(); },
+        abort: () => { aborted = true; if (usePcm) { stopAll(); dropSpec(); resolve(''); } else finish(); },
+      };
       rec.start(250);
       if (onInterim) onInterim(opts.barge ? '🎙️ …' : '…');
     });
@@ -128,6 +216,19 @@ export class CloudRecognizer {
 
   stop() { if (this.active) this.active.stop(); }
   abort() { if (this.active) this.active.abort(); }
+}
+
+// Cümle yarım mı kaldı? ("… ve", "… ama", "… olursa", "… gidip" gibi bitenler): o zaman biraz daha dinlenir.
+const UNFINISHED_WORDS = new Set(['ve', 'veya', 'ya', 'yada', 'ile', 'ama', 'fakat', 'ancak', 'lakin', 'çünkü', 'yani', 'şey', 'mesela', 'örneğin', 'sonra', 'ki', 'için', 'gibi', 'kadar', 'eğer', 'hem', 'bir', 'bu', 'şu', 'daha', 'en', 'çok', 'benim', 'senin', 'bana', 'beni', 'sana', 'seni', 'onu', 'bunu', 'şunu', 'bunun', 'onun', 'hangi', 'iki', 'üç', 'ayrıca', 'hatta', 'yoksa', 'and', 'or', 'but', 'the', 'to', 'of']);
+export function looksUnfinished(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  if (/(,|…|\.\.\.|-|:)\s*$/.test(t)) return true;
+  const w = (t.toLocaleLowerCase('tr-TR').replace(/[.!?;"'”]+$/u, '').match(/[\p{L}']+$/u) || [''])[0];
+  if (!w) return false;
+  if (UNFINISHED_WORDS.has(w)) return true;
+  // Bağlaç ekleri: -ırsa/-erse (şart), -ınca/-ince, -ıp/-üp, -arak/-erek, -dığında
+  return w.length > 4 && /(r|y|maz|mez)(sa|se)$|(ınca|ince|unca|ünce|yınca|yince)$|(ıp|ip|up|üp)$|(arak|erek)$|(dığında|diğinde|duğunda|düğünde|tığında|tiğinde)$/u.test(w);
 }
 
 // 16 kHz, 16 bit tek kanallı WAV (Whisper için ideal; küçük dosya).
