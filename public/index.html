@@ -292,6 +292,13 @@
             <option value="claude">Claude (ücretli) · kredi biterse bedavaya geç</option>
           </select>
         </label>
+        <label class="field">Zekâ seviyesi (Abacus)
+          <select id="set-intel">
+            <option value="auto">Otomatik: sohbette hızlı, analiz / karşılaştırma / uzun sorularda en zeki model (önerilen)</option>
+            <option value="max">Her zaman en zeki model (daha yavaş, daha çok kredi)</option>
+            <option value="fast">Her zaman hızlı model</option>
+          </select>
+        </label>
         <div class="cloud-box">
           <label class="field">🧠 Abacus AI anahtarı (ChatLLM aboneliğiniz varsa: GPT, Claude, Gemini… tek anahtarla)
             <input id="set-abacus-key" type="password" autocomplete="off" spellcheck="false" placeholder="Abacus RouteLLM API anahtarı">
@@ -481,6 +488,17 @@
         <label class="field">Mikrofon
           <select id="set-mic"><option value="">Windows varsayılanı</option></select>
         </label>
+        <label class="field">Mikrofon hassasiyeti
+          <select id="set-mic-sens">
+            <option value="0.18">Düşük (gürültülü ortam)</option>
+            <option value="0.12">Normal</option>
+            <option value="0.08">Yüksek (sesi az duyuyorsa)</option>
+            <option value="0.05">Çok yüksek</option>
+          </select>
+        </label>
+        <button id="mic-test" type="button" class="wide">🎙️ Mikrofonu test et (konuşun, ne duyduğunu yazar)</button>
+        <div class="mic-meter"><div id="mic-meter-bar"></div><div id="mic-meter-th"></div></div>
+        <p id="mic-test-line" class="test-line"></p>
         <label class="check"><input id="set-awake" type="checkbox" checked> Kendiliğinden uyku moduna geçmesin (sürekli dinler; uyutmak için çift alkış ya da ☾)</label>
         <label class="check"><input id="set-wakeword" type="checkbox" checked> Uykudayken "Jarvis" deyince uyansın (ör. "Jarvis, haritayı aç")</label>
         <label class="check"><input id="set-barge" type="checkbox" checked> Jarvis konuşurken sözünü kesebileyim (konuşmaya başlayınca susup sizi dinler)</label>

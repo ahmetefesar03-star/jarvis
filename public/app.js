@@ -44,7 +44,7 @@ const engine = new AudioEngine();
 const recognizer = (IS_APP || !(window.SpeechRecognition || window.webkitSpeechRecognition))
   ? new CloudRecognizer(engine)
   : new Recognizer();
-const NO_STT_MSG = 'Konuşarak kullanmak için sağ üstteki AYARLAR\'dan ElevenLabs anahtarı girin. Şimdilik alttaki kutuya yazabilirsiniz.';
+const NO_STT_MSG = 'Konuşarak kullanmak için AYARLAR → Beyin bölümünden ücretsiz Groq anahtarı (ya da Gemini anahtarı) girin. Şimdilik alttaki kutuya yazabilirsiniz.';
 const speaker = new Speaker();
 fetch('/api/settings').then((r) => r.json()).then((st) => { speaker.rate = Number(st.speechRate) || 1.15; }).catch(() => {});
 let state = 'uyku';
@@ -371,6 +371,8 @@ function quickCommand(text) {
   return QUICK.find((q) => q.re.test(t) && (!q.when || q.when())) || null;
 }
 
+const APP_OPEN_RE = /(^|\s)(a[çc](ar m[ıi]s[ıi]n|abilir misin|ar m[ıi]|sana|s[ıi]na|[ıi]n)?|ba[şs]lat\p{L}*|[çc]al[ıi][şs]t[ıi]r\p{L}*)[\s.!?]*$/iu;
+const APP_WEB_RE = /(site|web|tarayıcı|tarayici|(youtube|google|spotify|instagram|tiktok|twitter|netflix|twitch|kick)'?\s?(da|de|ta|te|dan|den)\b|\s(ara|bul)[\s.!?]*$|internet|video|şarkı|sarki|müzik|muzik|haber|link|adres|dosyasını|resim|fotoğraf)/iu;
 async function handleUserText(text, my) {
   if (my !== session) return;
   const qc = quickCommand(text);
@@ -384,6 +386,22 @@ async function handleUserText(text, my) {
     if (stayAwake()) setTimeout(() => { if (my === session) listenTurn(); }, 1200);
     else setState('uyku');
     return;
+  }
+  // "WhatsApp'ı aç", "Steam'i başlat": bilgisayardaki uygulama yapay zekâya sorulmadan açılır (iyi eşleşmezse yapay zekâ halleder)
+  if (APP_OPEN_RE.test(text) && text.length < 70 && !APP_WEB_RE.test(text)) {
+    setYou(text);
+    const r = await postJson('/api/open-app', { text }).catch(() => null);
+    if (my !== session) return;
+    if (r && r.ok) {
+      lastActive = Date.now();
+      showNotice('');
+      const msg = `${r.name} açılıyor efendim.`;
+      setBot(msg);
+      speaker.announce(msg);
+      if (stayAwake()) setTimeout(() => { if (my === session) listenTurn(); }, 1200);
+      else setState('uyku');
+      return;
+    }
   }
   const cz = text.match(/kamera\S*\s*(büyüt|tam ekran|küçült)/i);
   if (cz && text.length < 50) { // "kamerayı büyüt / küçült"
@@ -952,6 +970,7 @@ function fillAbacusModels(models, chosen) {
 }
 $('set-abacus-model').addEventListener('change', () => { saveSettings().catch(() => {}); });
 $('set-speech-rate').addEventListener('change', () => { saveSettings().catch(() => {}); }); // hız hemen geçerli olur
+$('set-intel').addEventListener('change', () => { saveSettings().catch(() => {}); });
 $('abacus-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
   const el = $('abacus-line');
   if ($('set-abacus-key').value.trim()) {
@@ -1081,6 +1100,7 @@ async function openSettings() {
     $('set-free-voice').value = st.freeVoice || 'tr-TR-AhmetNeural';
     $('set-piper-voice').value = st.piperVoice || 'tr_TR-fahrettin-medium';
     $('set-speech-rate').value = String(st.speechRate || 1.15);
+    $('set-intel').value = st.intelligence || 'auto';
     speaker.rate = Number(st.speechRate) || 1.15;
     showPiper(st.piper);
     $('set-abacus-key').value = '';
@@ -1133,6 +1153,7 @@ async function saveSettings() {
     freeVoice: $('set-free-voice').value,
     piperVoice: $('set-piper-voice').value,
     speechRate: Number($('set-speech-rate').value) || 1.15,
+    intelligence: $('set-intel').value,
     localModel: $('set-local-model').value || undefined,
     xiModel: setXiModel.value,
     web: setWeb.checked,
@@ -2368,6 +2389,47 @@ $('cam-preview-btn').addEventListener('click', async () => {
     camMsg(cameraError(err), 'err');
   }
 });
+// Mikrofon hassasiyeti ve testi
+const MIC_SENS_KEY = 'jarvis.micSens';
+recognizer.sens = Number(pref(MIC_SENS_KEY, '0.12')) || 0.12;
+$('set-mic-sens').value = String(recognizer.sens);
+$('set-mic-sens').addEventListener('change', (e) => { setPref(MIC_SENS_KEY, e.target.value); recognizer.sens = Number(e.target.value) || 0.12; });
+let micMeterRaf = 0;
+function micMeter(on) {
+  cancelAnimationFrame(micMeterRaf);
+  const bar = $('mic-meter-bar');
+  const th = $('mic-meter-th');
+  if (!on) { bar.style.width = '0'; return; }
+  const draw = () => {
+    const lv = engine.getLevel(true);
+    bar.style.width = Math.round(lv * 100) + '%';
+    const t = recognizer.lastTh || 0;
+    th.style.left = Math.round(t * 100) + '%';
+    bar.classList.toggle('hot', lv > t && t > 0);
+    micMeterRaf = requestAnimationFrame(draw);
+  };
+  draw();
+}
+$('mic-test').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  const line = $('mic-test-line');
+  if (!(recognizer instanceof CloudRecognizer) || !recognizer.supported) { line.textContent = '✗ ' + NO_STT_MSG; line.className = 'test-line err'; return; }
+  cancelAll();
+  setState('uyku');
+  wakeRun++; // test sırasında "Jarvis" dinlemesi durur
+  recognizer.abort();
+  await new Promise((r) => setTimeout(r, 150));
+  line.className = 'test-line';
+  line.textContent = '🎙️ Şimdi bir cümle söyleyin… (yeşil çubuk turuncu çizgiyi geçince konuşma algılanır)';
+  micMeter(true);
+  try {
+    const text = await recognizer.listen((t) => { if (t && t !== '…') line.textContent = t === '🎙️ …' ? '🎙️ Konuşma algılandı, susunca gönderilecek…' : t; }, { wake: false });
+    line.textContent = text ? `✓ Duyulan: "${text}"` : '✗ Konuşma algılanmadı. Hassasiyeti "Yüksek" yapın ya da doğru mikrofonu seçin.';
+    line.className = 'test-line ' + (text ? 'ok' : 'err');
+  } catch (err) {
+    line.textContent = '✗ ' + recognitionErrorMessage(err.code, err.message);
+    line.className = 'test-line err';
+  } finally { micMeter(false); }
+}));
 $('set-mic').addEventListener('change', async (e) => {
   setPref(MIC_KEY, e.target.value);
   engine.micId = e.target.value;

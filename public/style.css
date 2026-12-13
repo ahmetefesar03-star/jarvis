@@ -554,3 +554,9 @@ body.cam-big-on .col-left { transform: none; z-index: 80; overflow: visible; }
 .cloud-results b { min-width: 0; flex: 0 0 auto; font-weight: 600; }
 .cloud-results span { opacity: 0.85; overflow-wrap: anywhere; }
 #piper-bar-fill { height: 100%; width: 0; background: #5fd0e4; transition: width 0.3s; }
+
+/* Mikrofon testi: canlı ses seviyesi ve algılama eşiği */
+.mic-meter { position: relative; height: 8px; border-radius: 4px; background: rgba(255,255,255,.06); margin: 6px 0 2px; overflow: hidden; }
+#mic-meter-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--accent); transition: width .06s linear; }
+#mic-meter-bar.hot { background: #8fd19e; }
+#mic-meter-th { position: absolute; top: -2px; bottom: -2px; width: 2px; left: 0; background: #e0a46a; }

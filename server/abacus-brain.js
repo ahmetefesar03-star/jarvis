@@ -37,7 +37,15 @@ async function extraList(key) {
   return ((await r.json()).result || []).map((m) => String(m.name || '')).filter(Boolean);
 }
 
-module.exports = createBrain({
+// Zor sorular (analiz, karşılaştırma, uzun anlatım) için en zeki modeller: biraz daha yavaş ama çok daha derin düşünür
+const SMART = [/^claude-opus-4-[5-9]/, /^claude-opus-4/, /^gemini-3(\.\d)?-pro/, /^gpt-5\.[2-9]$/, /^gpt-5\.1$/, /^gemini-2\.5-pro/, /^claude-sonnet-4-5/];
+function smartOrder(list) {
+  const out = [];
+  for (const re of SMART) for (const m of list) if (re.test(m) && !out.includes(m)) out.push(m);
+  return out;
+}
+
+const brain = createBrain({
   name: 'Abacus',
   base: BASE,
   preferred: PREFERRED,
@@ -49,3 +57,4 @@ module.exports = createBrain({
   extraList,
   staticList: STATIC,
 });
+module.exports = { ...brain, smartOrder, SMART };

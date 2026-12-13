@@ -98,7 +98,8 @@ export class CloudRecognizer {
         // Ortam gürültüsü: ilk 300 ms'nin ve sessiz anların en düşük seviyesi (yavaşça yükselebilir).
         base = lv < base ? lv : base + (lv - base) * 0.002;
         if (elapsed < 300 && !opts.barge) return;
-        const th = Math.min(0.5, Math.max(0.2, base + 0.14));
+        const th = Math.min(0.5, Math.max(0.15, base + (this.sens || 0.12))); // hassasiyet ayarı: ortam gürültüsünün ne kadar üstü konuşma sayılır
+        this.lastTh = th; this.lastBase = base;
         if (!heard) {
           if (lv > th) {
             if (++above >= 3) { heard = true; heardT = performance.now(); heardAt = usePcm ? eng.pcmNow() : 0; peak = lv; if (onInterim) onInterim('🎙️ …'); }

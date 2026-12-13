@@ -22,7 +22,8 @@ const DEFAULTS = {
   freeVoice: 'tr-TR-AhmetNeural', // ücretsiz ses (Edge sinir ağı)
   ttsEngine: 'auto',       // auto: ElevenLabs varsa o, yoksa ücretsiz · free: hep ücretsiz · piper: bilgisayardaki ses
   piperVoice: 'tr_TR-fahrettin-medium',
-  speechRate: 1.15,        // konuşma hızı (1 = normal)
+  speechRate: 1.15,
+  intelligence: 'auto',    // auto: zor sorularda en zeki model · max: hep en zeki · fast: hep hızlı        // konuşma hızı (1 = normal)
   abacusModel: '',         // boşsa en uygun Abacus modeli kendiliğinden seçilir
   groqModel: '',           // boşsa en iyi Groq modeli kendiliğinden seçilir
   cloudModel: '',          // boşsa en iyi Gemini Flash modeli kendiliğinden seçilir

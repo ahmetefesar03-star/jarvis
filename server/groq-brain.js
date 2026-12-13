@@ -56,7 +56,7 @@ function createBrain({ name, base, preferred, vision, exclude, rank, reasoning, 
     });
   }
 
-  async function chatOnce({ key, model, messages, tools, signal, onText, noReason = false }) {
+  async function chatOnce({ key, model, messages, tools, signal, onText, noReason = false, idleMs = 25_000 }) {
     const canSee = vision.test(model);
     const body = { model, messages: clean(messages, canSee), stream: true, temperature: 0.7 };
     if (tools && tools.length) body.tools = tools;
@@ -65,7 +65,7 @@ function createBrain({ name, base, preferred, vision, exclude, rank, reasoning, 
     const ac = new AbortController();
     let stalled = false;
     let idle;
-    const arm = (ms = 25_000) => { clearTimeout(idle); idle = setTimeout(() => { stalled = true; ac.abort(); }, ms); };
+    const arm = (ms = idleMs) => { clearTimeout(idle); idle = setTimeout(() => { stalled = true; ac.abort(); }, ms); };
     const onAbort = () => ac.abort();
     if (signal) { if (signal.aborted) ac.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
     arm();

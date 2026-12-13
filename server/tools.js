@@ -10,6 +10,7 @@ const { spawn, execFile } = require('child_process');
 const data = require('./data-tools');
 const contacts = require('./contacts');
 const appFinder = require('./app-finder');
+const web = require('./web-tools');
 if (process.platform === 'win32') setTimeout(() => appFinder.buildIndex().catch(() => {}), 4000).unref(); // uygulama listesi önceden hazırlanır
 
 const IS_WIN = process.platform === 'win32';
@@ -219,6 +220,36 @@ function toolDefinitions() {
       },
     },
     {
+      name: 'internet_search',
+      description: 'İnternette arama yapar (güncel olaylar, ürünler, kişiler, fiyatlar, yorumlar, trendler, "X nedir", sosyal medyada konuşulanlar…). Başlık, adres ve kısa özet döner. Ayrıntı gerekirse read_webpage ile sayfayı oku. TikTok/Instagram içerikleri için sorguya "site:tiktok.com" ya da "site:instagram.com" ekleyebilirsin.',
+      eager_input_streaming: true,
+      input_schema: { type: 'object', properties: { query: { type: 'string', description: 'Arama metni (Türkçe ya da İngilizce)' } }, required: ['query'], additionalProperties: false },
+    },
+    {
+      name: 'read_webpage',
+      description: 'Bir internet sayfasının metnini okur (haber, makale, ürün sayfası, blog). YouTube, TikTok ve Instagram adreslerinde videonun/gönderinin bilgisini getirir. Analiz ve özet için kullan.',
+      eager_input_streaming: true,
+      input_schema: { type: 'object', properties: { url: { type: 'string', description: 'http:// veya https:// ile başlayan adres' } }, required: ['url'], additionalProperties: false },
+    },
+    {
+      name: 'youtube_search',
+      description: 'YouTube\'da video arar: başlık, kanal, izlenme, süre, yayın zamanı ve adres döner. "YouTube\'da X\'i aç" denirse buradan bulduğun videonun adresini open_url ile aç.',
+      eager_input_streaming: true,
+      input_schema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
+    },
+    {
+      name: 'youtube_video',
+      description: 'Bir YouTube videosunun ayrıntılarını getirir: başlık, kanal, izlenme, süre, açıklama ve varsa videoda konuşulanların metni (altyazı). Videoyu özetlemek, analiz etmek, ne anlattığını söylemek için kullan.',
+      eager_input_streaming: true,
+      input_schema: { type: 'object', properties: { url: { type: 'string', description: 'Video adresi ya da 11 karakterlik video kimliği' } }, required: ['url'], additionalProperties: false },
+    },
+    {
+      name: 'social_post',
+      description: 'TikTok ya da Instagram gönderisinin açıklamasını, hesabını getirir (herkese açık gönderiler). Adres yoksa önce internet_search ile bul.',
+      eager_input_streaming: true,
+      input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'], additionalProperties: false },
+    },
+    {
       name: 'open_url',
       description: 'Kullanıcının varsayılan tarayıcısında bir web sayfası açar. Kullanıcı bir siteyi açmanı istediğinde kullan (ör. YouTube, Gmail, bir arama sonucu).',
       eager_input_streaming: true,
@@ -394,6 +425,21 @@ async function runTool(name, input, ctx) {
       openUrl(url);
       return { result: `${c.ad} için ${inp.action} açıldı. Gönderme işini kullanıcı yapar.` };
     }
+    case 'internet_search':
+      if (ctx.markWeb) ctx.markWeb();
+      return runData(() => web.webSearch(inp.query), ctx, `🔎 İnternette aranıyor: ${String(inp.query || '').slice(0, 50)}`);
+    case 'read_webpage':
+      if (ctx.markWeb) ctx.markWeb();
+      return runData(() => web.readPage(inp.url), ctx, '📄 Sayfa okunuyor…');
+    case 'youtube_search':
+      if (ctx.markWeb) ctx.markWeb();
+      return runData(() => web.youtubeSearch(inp.query), ctx, `▶ YouTube'da aranıyor: ${String(inp.query || '').slice(0, 50)}`);
+    case 'youtube_video':
+      if (ctx.markWeb) ctx.markWeb();
+      return runData(() => web.youtubeVideo(inp.url), ctx, '▶ Video inceleniyor…');
+    case 'social_post':
+      if (ctx.markWeb) ctx.markWeb();
+      return runData(() => web.socialPost(inp.url), ctx, '📱 Gönderi okunuyor…');
     case 'get_news':
       return runData(() => data.getNews({ categories: inp.categories, exclude: inp.exclude_categories, limit: inp.limit }), ctx, '📰 Haber kaynakları taranıyor…');
     case 'open_url': {

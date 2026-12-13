@@ -47,7 +47,7 @@ const squash = (s) => fold(s).replace(/ /g, '');
 function cleanQuery(name) {
   let q = String(name || '').trim().replace(/\.(exe|lnk)$/i, '');
   q = q.replace(/['’`´][\p{L}]*/gu, ''); // Chrome'u → Chrome
-  const FILLER = /^(uygulama\p{L}*|program\p{L}*|oyun\p{L}*|klas[öo]r\p{L}*|dosya\p{L}*|app|l[üu]tfen|bana|hemen|[şs]imdi|bir|ac|aç|açar|acar|açabilir|acabilir|açsana|acsana|açın|m[ıi]s[ıi]n|ba[şs]lat\p{L}*|[çc]al[ıi][şs]t[ıi]r\p{L}*)$/iu;
+  const FILLER = /^(bilgisayar\p{L}*|masa[üu]st[üu]\p{L}*|pc\p{L}*|benim|şu|şunu|su|sunu|jarvis|uygulama\p{L}*|program\p{L}*|oyun\p{L}*|klas[öo]r\p{L}*|dosya\p{L}*|app|l[üu]tfen|bana|hemen|[şs]imdi|bir|ac|aç|açar|acar|açabilir|acabilir|açsana|acsana|açın|m[ıi]s[ıi]n|ba[şs]lat\p{L}*|[çc]al[ıi][şs]t[ıi]r\p{L}*)$/iu;
   const toks = q.split(/\s+/).filter(Boolean);
   const kept = toks.filter((t) => !FILLER.test(t));
   return (kept.length ? kept : toks).join(' ').trim();
@@ -197,14 +197,14 @@ function launch(e) {
 const LABEL = { S: 'uygulama', L: 'kısayol', D: 'masaüstü', P: 'program', G: 'Steam oyunu', B: 'Windows aracı' };
 
 // { ok, name, kind } ya da { ok:false, near }
-async function openByName(name) {
+async function openByName(name, { minScore = 0 } = {}) {
   let entries = await buildIndex();
   let r = match(entries, name);
-  if (!r.hit) { // yeni kurulmuş olabilir: dizini tazeleyip bir kez daha bak
+  if (!r.hit || r.sc < minScore) { // yeni kurulmuş olabilir: dizini tazeleyip bir kez daha bak
     entries = await buildIndex(true);
     r = match(entries, name);
   }
-  if (!r.hit) return { ok: false, near: r.near, query: r.query };
+  if (!r.hit || r.sc < minScore) return { ok: false, near: r.near, query: r.query };
   launch(r.hit);
   return { ok: true, name: r.hit.n, kind: LABEL[r.hit.t] || '' };
 }
