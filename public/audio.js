@@ -123,7 +123,10 @@ export class AudioEngine {
       const ssrc = this.ctx.createMediaStreamSource(this.speechStream);
       this.speechAnalyser = this.ctx.createAnalyser();
       this.speechAnalyser.fftSize = 1024;
-      ssrc.connect(this.speechAnalyser);
+      // Seviye yalnızca konuşma bandından ölçülür (fan uğultusu, klima, tıslama konuşma sanılmaz)
+      const hp = this.ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 170;
+      const lp = this.ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 4200;
+      ssrc.connect(hp).connect(lp).connect(this.speechAnalyser);
       this._startTap(ssrc);
     } catch {
       this.speechStream = null; // olmazsa ham akış kullanılır

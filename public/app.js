@@ -309,6 +309,26 @@ async function wake() {
   if (my === session) listenTurn();
 }
 
+// Konuşmanız bitince kısa, yumuşak bir "tık" (duyulduğunuzu anlarsınız). Ayarlardan kapatılabilir.
+const EARCON_KEY = 'jarvis.earcon';
+function earcon() {
+  if (pref(EARCON_KEY, '1') !== '1' || !engine.ctx) return;
+  try {
+    const c = engine.ctx;
+    const o = c.createOscillator();
+    const g = c.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(880, c.currentTime);
+    o.frequency.exponentialRampToValueAtTime(1320, c.currentTime + 0.06);
+    g.gain.setValueAtTime(0.0001, c.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.06, c.currentTime + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + 0.12);
+    o.connect(g).connect(c.destination);
+    o.start();
+    o.stop(c.currentTime + 0.13);
+  } catch { /* ses yok */ }
+}
+
 // Dinle → (konuşma varsa) Claude'a sor → seslendir → tekrar dinle. Sessizlikte uyku.
 async function listenTurn(opts = {}) {
   cancelAll();
@@ -328,7 +348,11 @@ async function listenTurn(opts = {}) {
   setYou('…');
   let text;
   try {
-    text = await recognizer.listen((t) => { if (my === session) setYou(t || '…'); }, opts);
+    text = await recognizer.listen((t) => {
+      if (my !== session) return;
+      setYou(t || '…');
+      if (t === 'Anlaşılıyor…') { setState('dusunuyor'); earcon(); } // sustuğunuz an: hemen işleme geçildiği belli olsun
+    }, opts);
   } catch (err) {
     if (my !== session) return;
     setYou('');
@@ -601,7 +625,7 @@ function loadSensitivity() {
     const v = Number(localStorage.getItem(SENS_KEY));
     if (v >= 1 && v <= 10) return v;
   } catch { /* depolama kapalı olabilir */ }
-  return 6;
+  return 7;
 }
 function saveSensitivity(v) {
   try { localStorage.setItem(SENS_KEY, String(v)); } catch { /* yok say */ }
@@ -619,6 +643,7 @@ sens.addEventListener('input', () => {
 let clapFlashTimer = 0;
 let lastClapText = '';
 engine.onClap = () => {
+  if (state === 'uyku' && !micOff) orb.pulse(); // ilk alkış duyuldu: ikincisini bekliyor
   lastClapText = ' · alkış!';
   debugEl.classList.add('clap');
   clearTimeout(clapFlashTimer);
@@ -2161,12 +2186,50 @@ function stayAwake() { return pref(AWAKE_KEY, '1') === '1'; }
 $('set-awake').checked = stayAwake();
 $('set-awake').addEventListener('change', (e) => setPref(AWAKE_KEY, e.target.checked ? '1' : '0'));
 
+// ---------- Veri takibi uyarıları ("dolar 45'i geçerse haber ver") ----------
+let watchAfter = 0;
+const watchQueue = [];
+async function pollWatch() {
+  try {
+    const j = await (await fetch('/api/watch/events?after=' + watchAfter)).json();
+    if (!watchAfter) { watchAfter = j.now; return; } // açılıştan önceki uyarılar tekrar okunmaz
+    watchAfter = j.now;
+    for (const e of j.events || []) watchQueue.push(e.text);
+  } catch { /* sunucu meşgul */ }
+  flushWatch();
+}
+async function flushWatch() {
+  if (!watchQueue.length || !overlay.hidden) return;
+  if ((state !== 'uyku' && state !== 'dinliyor') || recognizer.hearing) return; // konuşma bitince söylenir
+  const text = watchQueue.shift();
+  try { if (document.hidden && 'Notification' in window && Notification.permission !== 'denied') new Notification('JARVIS', { body: text }); } catch { /* yok say */ }
+  cancelAll();
+  const my = session;
+  showNotice(text);
+  setYou('');
+  setBot(text.replace(/^\S+\s/, ''));
+  setState('konusuyor');
+  const done = speaker.begin();
+  speaker.onStart = null; speaker.onIdle = null; speaker.onSay = null;
+  speaker.push('Efendim, ' + text.replace(/^\S+\s/, ''));
+  speaker.end();
+  await done;
+  if (my !== session) return;
+  if (watchQueue.length) { setState('uyku'); return flushWatch(); }
+  if (stayAwake()) listenTurn(); else setState('uyku');
+}
+setInterval(pollWatch, 15_000);
+setTimeout(pollWatch, 3000);
+setInterval(flushWatch, 2000);
+
 // ---------- "Jarvis" diye seslenince uyanma ----------
 // Uykudayken mikrofon dinlenir; bir konuşma duyulunca kısaca yazıya çevrilir. İçinde "Jarvis" geçiyorsa uyanır,
 // arkasından bir istek söylendiyse ("Jarvis, haritayı aç") doğrudan onu yapar. Gürültüde fazla istek gitmesin diye sınırlıdır.
 const WAKEW_KEY = 'jarvis.wakeword';
 function wakeWordOn() { return pref(WAKEW_KEY, '1') === '1'; }
 $('set-wakeword').checked = wakeWordOn();
+$('set-earcon').checked = pref(EARCON_KEY, '1') === '1';
+$('set-earcon').addEventListener('change', (e) => setPref(EARCON_KEY, e.target.checked ? '1' : '0'));
 $('set-wakeword').addEventListener('change', (e) => { setPref(WAKEW_KEY, e.target.checked ? '1' : '0'); if (e.target.checked && state === 'uyku') startWakeLoop(); else if (!e.target.checked && state === 'uyku') recognizer.abort(); });
 const WAKE_RE = /(^|[^\p{L}])(jarvis|jarvıs|jarviz|jarvi|carvis|carviz|cervis|çarvis|çarviz|javis|jervis|harvis|garvis|şarvis|zarvis|darvis|jarbis|ciarvis|cavis)(\p{L}*)(?![\p{L}])/iu;
 let wakeRun = 0;

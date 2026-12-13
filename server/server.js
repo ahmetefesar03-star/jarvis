@@ -17,6 +17,7 @@ const data = require('./data-tools');
 const local = require('./local-brain');
 const cloud = require('./cloud-brain');
 const appFinder = require('./app-finder');
+const watchers = require('./watchers');
 const groq = require('./groq-brain');
 const abacus = require('./abacus-brain');
 const freeTts = require('./free-tts');
@@ -991,6 +992,13 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
   };
   app.post('/api/tts', ttsHandler);
 
+  // Veri takibi: tetiklenen uyarılar sayfaya buradan gider (sayfa ~15 sn'de bir sorar)
+  watchers.start(cacheDir ? path.dirname(cacheDir) : null);
+  app.get('/api/watch/events', (req, res) => {
+    const after = Number(req.query.after) || 0;
+    res.json({ now: Date.now(), events: watchers.takeEvents(after), takipler: watchers.list() });
+  });
+
   // "WhatsApp'ı aç", "Steam'i başlat": yapay zekâya sorulmadan bilgisayardaki uygulama doğrudan açılır.
   // Yalnızca ad bir uygulamayla çok iyi eşleşirse açılır; yoksa istek her zamanki gibi yapay zekâya gider.
   const NOT_APP = /^(ses|sesi|sesini|ışı|isi|kamera|mikrofon|müzik|muzik|şarkı|sarki|video|haber|harita|hava|internet|wifi|perde|pencere|sekme|tam ekran|ekran|ışık|isik|kapı|kapi|klima|televizyon|tv|bana|onu|bunu|şunu)(\s|$)/i;
@@ -1148,7 +1156,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
 - İstersen cevabın başına ayrı bir satırda ekranda gösterilecek tek bir ikon koyabilirsin: [[{"tip":"ikon","ikon":"smile","baslik":"kısa başlık"}]]  İkonlar: sun, cloud, moon, wallet, globe, newspaper, cpu, rocket, heart-pulse, trophy, book-open, music, film, car, plane, coffee, utensils, clock, lightbulb, smile, star, info, message-circle, sparkles, monitor.
 
 # Araçlar
-- Hava (get_weather; şehir verilmezse ${cfg('homeCity')}), döviz ve altın (get_markets), haberler (get_news), kişi/yer/kavram (wiki_lookup), harita (show_map), rehber (find_contact, contact_action), uygulama, oyun, masaüstü klasörü ve site açma (open_app: ad söylenince sormadan hemen çağır; open_url), zamanlayıcı (set_timer), ses ve medya (media_control), pencere/tam ekran/yakınlaştırma (window_control), uygulama kapatma (close_app), yazı yazma ve kısayol (keyboard), kilitle/uyku/kapat (system_power), bilgisayarda her türlü iş (run_command, PowerShell). "Yapamam" deme; araç yoksa run_command ile yap. İnternette arama ve okuma (internet_search, read_webpage), YouTube (youtube_search, youtube_video), TikTok/Instagram (social_post): güncel ya da emin olmadığın her şeyi önce ara. "WhatsApp'ı aç" gibi isteklerde siteyi değil bilgisayardaki uygulamayı open_app ile aç.
+- Hava (get_weather; şehir verilmezse ${cfg('homeCity')}), döviz ve altın (get_markets), haberler (get_news), kişi/yer/kavram (wiki_lookup), harita (show_map), rehber (find_contact, contact_action), uygulama, oyun, masaüstü klasörü ve site açma (open_app: ad söylenince sormadan hemen çağır; open_url), zamanlayıcı (set_timer), ses ve medya (media_control), pencere/tam ekran/yakınlaştırma (window_control), uygulama kapatma (close_app), yazı yazma ve kısayol (keyboard), kilitle/uyku/kapat (system_power), bilgisayarda her türlü iş (run_command, PowerShell). "Yapamam" deme; araç yoksa run_command ile yap. İnternette arama ve okuma (internet_search, read_webpage), YouTube (youtube_search, youtube_video), TikTok/Instagram (social_post): güncel ya da emin olmadığın her şeyi önce ara. "WhatsApp'ı aç" gibi isteklerde siteyi değil bilgisayardaki uygulamayı open_app ile aç. Kur/altın/kripto eşiği ya da haber takibi (track_data): kur, olunca sesli haber verilir.
 - "Haberi aç" denirse get_news sonucundaki url'yi open_url ile aç. "Canlı haber aç" denirse open_url ile https://www.youtube.com/results?search_query=canlı+haber (ya da istenen kanalın adıyla) aç. Ardından "büyüt / tam ekran" denirse window_control kullan (video için video_tam_ekran, sayfa için tam_ekran).
 - Güncel bilgi (hava, kur, haber) için mutlaka aracı kullan, rakam uydurma. Sohbet için araç kullanma, doğrudan konuş.
 - Bilgisayarda bir iş istenirse yap, sonra tek cümleyle söyle. Silme gibi geri alınamaz işlerde istek belirsizse önce sor.
@@ -1198,6 +1206,7 @@ Doğruluk: "sayi", "grafik" ve "harita"daki her rakam ve şehir araç çıktıs�
 - get_weather: hava soruları (şehir verilmezse kullanıcının şehri: ${cfg('homeCity')}). get_markets: döviz. wiki_lookup: kişi, yer, kurum, kavram; sayısal sorularda önce "sayi" sonra "kisi_yer" sahnesi. get_news: haberler. show_map: ekrandaki dünya haritasında ülke, şehir, mahalle, sokak ya da mekân gösterir; her konum/adres sorusunda bunu kullan, bulamazsa daha genel adla (ilçe, şehir) tekrar dene. find_contact ve contact_action: kullanıcının JARVIS rehberi (WhatsApp, arama, e-posta; mesajı kullanıcı gönderir).
 ${web ? '- web_search / web_fetch: diğer güncel bilgiler. Bunlardan gelen rakamları "sayi" veya "grafik" görseline koyma; sesle söyle.' : '- İnternette genel arama kapalı.'}
 - internet_search (her konuda internette arama), read_webpage (sayfayı okur), youtube_search, youtube_video (videonun açıklaması ve içinde konuşulanlar), social_post (TikTok / Instagram gönderisi): güncel, bilmediğin ya da emin olmadığın her şeyde önce bunlarla araştır; tahmin etme. Bunlardan gelen rakamları "sayi" veya "grafik" görseline koyma; sesle söyle.
+- track_data: "dolar 35'i geçerse haber ver", "altın %2 oynarsa söyle", "haberlerde X geçerse bildir" gibi takip isteklerinde takip kur; "takipleri göster / sil" için de bunu kullan. Takip kurunca kısaca ne izlediğini söyle.
 - Bilgisayarın tam kontrolü sende: open_url, open_app (kurulu HER uygulama, oyun, masaüstü kısayolu ve klasörü; kullanıcı bir ad söyleyip "aç" derse hiç sormadan hemen open_app çağır, bulunamazsa dönen benzer adlarla bir kez daha dene), close_app, keyboard (yazı yazma ve kısayollar), set_timer, media_control (ses/müzik), window_control (tam ekran, büyüt, yakınlaştır), system_power (kilitle, uyku, kapat) ve run_command (PowerShell: dosya, klasör, ayar, ağ, her şey) ile istenen her işi yaparsın.
 - "Yapamam", "erişimim yok", "elimde öyle bir araç yok" DEME. Hazır araç yoksa run_command ile PowerShell kullanarak yap; olmazsa başka bir yol dene, ancak hepsi başarısız olursa nedenini kısaca söyle. Birden çok adım gerekiyorsa sırayla hepsini yap (ör. uygulamayı aç → bekle → keyboard ile yaz → enter).
 - UYGULAMA mı SİTE mi: "WhatsApp'ı aç", "WhatsApp uygulamasını aç", "Spotify'ı aç", "Discord aç" denirse bilgisayardaki UYGULAMAYI open_app ile aç. Web sitesini (web.whatsapp.com, open.spotify.com…) yalnızca kullanıcı "web", "site", "tarayıcıda" derse ya da open_app uygulamayı bulamazsa aç.
@@ -1511,6 +1520,12 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
           msg = await raceCall(req, [
             { name: 'groq', fn: groqCall, delay: hasImg ? 2500 : 0 },
             { name: 'gemini', fn: cloudCall, delay: 0 },
+          ]);
+        } else if (provider === 'abacus' && !smart && cfg('groqKey') && Date.now() > groqDownUntil && !(images.length && step === 0)) {
+          // Hızlı cevap: Abacus 2,5 sn içinde konuşmaya başlamazsa Groq da devreye girer, önce konuşan cevaplar
+          msg = await raceCall(req, [
+            { name: 'abacus', fn: abacusCall, delay: 0 },
+            { name: 'groq', fn: groqCall, delay: 2500 },
           ]);
         } else msg = { ...(provider === 'abacus' ? await abacusCall({ ...req, smart, emitStatus: step === 0 ? (v) => emit({ t: 'status', v }) : null }) : provider === 'groq' ? await groqCall(req) : await cloudCall(req)), provider };
         if (msg.provider === 'gemini') model = msg.model;

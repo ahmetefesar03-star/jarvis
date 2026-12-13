@@ -6,17 +6,19 @@
 //       sesi "parlak" olmalı (alkış tiz/geniş bantlı, konuşma ağırlıklı pes).
 // İki onaylı alkış arası 0,2–0,8 sn ise 'double-clap' mesajı gönderilir.
 
-const MIN_GAP = 0.15;
-const MAX_GAP = 1.0;
+const MIN_GAP = 0.12;
+const MAX_GAP = 1.2;
 const ATTACK_WINDOW = 0.02;  // tepe RMS'inin toplandığı süre
-const DECAY_DEADLINE = 0.2;  // bu süre içinde sönmezse alkış değil
-const DECAY_RATIO = 0.3;     // tepe RMS'inin bu oranının altına düşmeli
+const DECAY_DEADLINE = 0.26; // bu süre içinde sönmezse alkış değil (yankılı odada biraz uzun sürebilir)
+const DECAY_RATIO = 0.35;    // tepe RMS'inin bu oranının altına düşmeli
 const REFRACTORY = 0.12;     // yankının ikinci alkış sayılmaması için
-const RISE_FACTOR = 3;       // ~10 ms öncesine göre RMS en az bu kat artmalı
+const RISE_FACTOR = 2.5;     // ~10 ms öncesine göre RMS en az bu kat artmalı
+const QUIET_AFTER = 0.45;   // ikinci alkıştan sonra bu kadar sessizlik (üçüncü vuruş yoksa çift alkış)
+const LEAD_QUIET = 0.7;     // ilk alkıştan önce bu kadar süre vuruş olmamalı
 const HISTORY = 4;           // ~10 ms (4 blok)
 // Parlaklık: türev enerjisi / sinyal enerjisi = 4·sin²(π·f/sr).
 // Ağırlık merkezi ~1,5 kHz'in altındaki sesler (konuşma, vurma, tok darbeler) elenir.
-const MIN_CENTROID_HZ = 1300;
+const MIN_CENTROID_HZ = 1000; // dizüstü mikrofonları tizleri kısar: eşik biraz düşük
 const MIN_BRIGHTNESS = 4 * Math.sin((Math.PI * MIN_CENTROID_HZ) / sampleRate) ** 2;
 
 class ClapDetector extends AudioWorkletProcessor {
@@ -28,6 +30,11 @@ class ClapDetector extends AudioWorkletProcessor {
     this.prevSample = 0;
     this.candidate = null;         // { t, maxRms, peak }
     this.lastClapT = -10;
+    this.prevClapT = -20;
+    this.pending = null;
+    this.streamUntil = 0;
+    this.hits = [];                // son vuruşlar (alkış eşiğinin altındakiler de): seri tıkırtıyı tanımak için
+    this.lastHitT = -10;
     this.refractoryUntil = 0;
     this.debugPeak = 0;
     this.lastDebugT = 0;
@@ -42,8 +49,8 @@ class ClapDetector extends AudioWorkletProcessor {
   // 1 (az hassas) … 10 (çok hassas)
   setSensitivity(v) {
     const s = (Math.min(10, Math.max(1, v || 5)) - 1) / 9;
-    this.ratio = 40 * Math.pow(6 / 40, s);        // tepe / taban oranı: 40 → 6
-    this.minPeak = 0.35 * Math.pow(0.03 / 0.35, s); // mutlak alt sınır: 0.35 → 0.03
+    this.ratio = 30 * Math.pow(5 / 30, s);         // tepe / taban oranı: 30 → 5
+    this.minPeak = 0.2 * Math.pow(0.006 / 0.2, s);  // mutlak alt sınır: 0.2 → 0.006 (uzaktaki alkış da duyulsun)
   }
 
   threshold() {
@@ -71,6 +78,12 @@ class ClapDetector extends AudioWorkletProcessor {
     const rms = Math.sqrt(sum / ch.length);
     const t = currentTime;
     const oldRms = this.hist[this.histIdx]; // HISTORY blok önceki RMS
+    if (peak > this.threshold() * 0.35 && rms > this.floor * 4 && rms > oldRms * 2 + 1e-4 && t - this.lastHitT > 0.1) {
+      this.lastHitT = t;
+      this.hits.push(t);
+      if (this.hits.length > 16) this.hits.shift();
+    }
+    this.flushPending(t);
 
     if (peak > this.debugPeak) this.debugPeak = peak;
 
@@ -141,13 +154,31 @@ class ClapDetector extends AudioWorkletProcessor {
 
   onClap(c) {
     this.port.postMessage({ type: 'clap', peak: c.peak, t: c.t });
-    const gap = c.t - this.lastClapT;
+    const prev = this.lastClapT;
+    const gap = c.t - prev;
     if (gap < MIN_GAP) return; // çok yakın: yankı veya titreşim, yok say
-    if (gap <= MAX_GAP) {
-      this.port.postMessage({ type: 'double-clap', gap });
-      this.lastClapT = -10; // üçüncü alkış yeni bir dizi başlatsın
-    } else {
-      this.lastClapT = c.t;
+    if (this.pending) { this.pending = null; this.streamUntil = c.t + QUIET_AFTER; } // 3. vuruş: yazı / kapı vurma, sayma
+    // Tam olarak İKİ alkış: öncesinde ve sonrasında vuruş olmamalı (klavye, tıkırtı elenir)
+    const lead = this.hits.some((h) => h < prev - 0.08 && h > prev - LEAD_QUIET);
+    if (gap <= MAX_GAP && !lead && prev - this.prevClapT > LEAD_QUIET && c.t > this.streamUntil) {
+      this.pending = { t: c.t, gap };
+    }
+    this.prevClapT = prev;
+    this.lastClapT = c.t;
+  }
+
+  flushPending(t) {
+    if (!this.pending) return;
+    if (this.hits.some((h) => h > this.pending.t + 0.08)) { // ikinciden sonra yine vuruş: alkış değil
+      this.pending = null;
+      this.streamUntil = t + QUIET_AFTER;
+      return;
+    }
+    if (t - this.pending.t > QUIET_AFTER) {
+      this.port.postMessage({ type: 'double-clap', gap: this.pending.gap });
+      this.pending = null;
+      this.lastClapT = -10;
+      this.prevClapT = -20;
     }
   }
 }

@@ -66,6 +66,7 @@ export class CloudRecognizer {
       const finish = () => {
         if (finished) return;
         finished = true;
+        this.hearing = false;
         clearInterval(timer);
         try { if (rec.state !== 'inactive') rec.stop(); } catch { /* yok say */ }
       };
@@ -102,7 +103,7 @@ export class CloudRecognizer {
         this.lastTh = th; this.lastBase = base;
         if (!heard) {
           if (lv > th) {
-            if (++above >= 3) { heard = true; heardT = performance.now(); heardAt = usePcm ? eng.pcmNow() : 0; peak = lv; if (onInterim) onInterim('🎙️ …'); }
+            if (++above >= 3) { heard = true; this.hearing = true; heardT = performance.now(); heardAt = usePcm ? eng.pcmNow() : 0; peak = lv; if (onInterim) onInterim('🎙️ …'); }
           } else above = 0;
           if (elapsed > (opts.wake ? 30000 : 8000)) finish(); // hiç konuşulmadı
         } else {
@@ -112,7 +113,7 @@ export class CloudRecognizer {
           if (quiet) {
             silentMs += 50;
             // sustu: kısa cümlede 1,1 sn, uzun konuşmada (düşünerek konuşurken) 1,5 sn beklenir
-            if (silentMs >= (performance.now() - heardT > 4000 ? 1500 : 1100)) finish();
+            if (silentMs >= (performance.now() - heardT > 4000 ? 1100 : 750)) finish(); // hızlı cevap: kısa cümlede 0,75 sn sessizlik yeter
           } else silentMs = 0;
           if (performance.now() - heardT > (opts.wake ? 9000 : 15000)) finish(); // en fazla 15 sn konuşma
         }

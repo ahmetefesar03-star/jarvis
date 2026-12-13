@@ -11,6 +11,7 @@ const data = require('./data-tools');
 const contacts = require('./contacts');
 const appFinder = require('./app-finder');
 const web = require('./web-tools');
+const watchers = require('./watchers');
 if (process.platform === 'win32') setTimeout(() => appFinder.buildIndex().catch(() => {}), 4000).unref(); // uygulama listesi önceden hazırlanır
 
 const IS_WIN = process.platform === 'win32';
@@ -250,6 +251,27 @@ function toolDefinitions() {
       input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'], additionalProperties: false },
     },
     {
+      name: 'track_data',
+      description: 'Verileri arka planda TAKİP eder ve olunca kullanıcıya sesli haber verir: kur/altın/kripto fiyatı eşiği geçerse ya da yüzde X değişirse; haberlerde bir kelime geçerse. "Doları takip et", "altın 3000\'i geçerse söyle", "bitcoin yüzde 5 düşerse haber ver", "haberlerde deprem geçerse söyle", "takiplerimi göster", "takibi bırak" isteklerinde kullan.',
+      eager_input_streaming: true,
+      input_schema: {
+        type: 'object',
+        properties: {
+          islem: { type: 'string', enum: ['ekle', 'listele', 'sil'] },
+          tur: { type: 'string', enum: ['kur', 'haber'], description: 'kur: döviz, altın, kripto · haber: haberlerde kelime' },
+          kod: { type: 'string', enum: ['USD', 'EUR', 'GBP', 'ALTIN', 'BTC', 'ETH'], description: 'kur takibinde (ALTIN = gram altın TL, BTC/ETH dolar)' },
+          kosul: { type: 'string', enum: ['ustune_cikarsa', 'altina_duserse', 'yuzde_degisirse'], description: 'Sadece "takip et" dendiyse yuzde_degisirse ve deger 1' },
+          deger: { type: 'number', description: 'Eşik fiyatı ya da yüzde' },
+          tekrar: { type: 'boolean', description: 'yuzde_degisirse için: her değişimde yeniden bildir' },
+          kelime: { type: 'string', description: 'haber takibinde aranacak kelime' },
+          id: { type: 'string', description: 'silinecek takibin kimliği' },
+          hepsi: { type: 'boolean', description: 'sil: tüm takipleri sil' },
+        },
+        required: ['islem'],
+        additionalProperties: false,
+      },
+    },
+    {
       name: 'open_url',
       description: 'Kullanıcının varsayılan tarayıcısında bir web sayfası açar. Kullanıcı bir siteyi açmanı istediğinde kullan (ör. YouTube, Gmail, bir arama sonucu).',
       eager_input_streaming: true,
@@ -424,6 +446,11 @@ async function runTool(name, input, ctx) {
       ctx.emit({ t: 'status', v: `📇 ${c.ad}: ${inp.action === 'whatsapp' ? 'WhatsApp açılıyor' : inp.action === 'ara' ? 'arama başlatılıyor' : 'e-posta açılıyor'}…` });
       openUrl(url);
       return { result: `${c.ad} için ${inp.action} açıldı. Gönderme işini kullanıcı yapar.` };
+    }
+    case 'track_data': {
+      ctx.emit({ t: 'status', v: '👁 Takip ayarlanıyor…' });
+      const r = await watchers.tool(inp);
+      return r.hata ? { error: r.hata } : { result: JSON.stringify(r) };
     }
     case 'internet_search':
       if (ctx.markWeb) ctx.markWeb();
