@@ -25,5 +25,16 @@ form button, .photo { flex: none; width: 44px; height: 44px; border-radius: 50%;
 form button:disabled { opacity: .4; }
 .nokey { position: fixed; inset: 0; background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; gap: 4px; }
 .nokey[hidden] { display: none; }
-#mic.on { background: rgba(224, 164, 106, 0.35); border-color: #e0a46a; animation: pulse 1s infinite; }
-@keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(224, 164, 106, 0.2); } }
+/* Sesli sohbet küresi */
+.talkbar { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 16px 4px; }
+.talk { width: 84px; height: 84px; border-radius: 50%; border: 1px solid rgba(95,208,228,.45); background: radial-gradient(circle at 50% 45%, rgba(95,208,228,.28), rgba(95,208,228,.05) 70%); display: flex; align-items: center; justify-content: center; padding: 0; -webkit-tap-highlight-color: transparent; transition: transform .15s, border-color .2s; }
+.talk:active { transform: scale(.95); }
+.talk .core { width: 34px; height: 34px; border-radius: 50%; background: var(--acc); opacity: .55; transition: transform .08s linear, background .3s, opacity .3s; }
+.talk.dinliyor { border-color: var(--acc); box-shadow: 0 0 22px rgba(95,208,228,.35); }
+.talk.dinliyor .core { opacity: .95; }
+.talk.anlasiliyor .core, .talk.dusunuyor .core { background: #a98bf0; animation: breathe 1.1s ease-in-out infinite; }
+.talk.konusuyor { border-color: var(--warm); box-shadow: 0 0 22px rgba(224,164,106,.35); }
+.talk.konusuyor .core { background: var(--warm); opacity: .95; animation: breathe .7s ease-in-out infinite; }
+@keyframes breathe { 50% { transform: scale(1.25); } }
+.talk-label { font-size: .8rem; color: var(--dim); min-height: 1.1em; text-align: center; }
+.talk-label.err { color: #e48a99; }

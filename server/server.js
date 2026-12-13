@@ -898,7 +898,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     return v;
   }
 
-  app.post('/api/tts', async (req, res) => {
+  const ttsHandler = async (req, res) => {
     const key = cfg('xiKey');
     const b = req.body || {};
     const voice = typeof b.voiceId === 'string' && b.voiceId.trim() ? b.voiceId.trim() : cfg('xiVoiceId');
@@ -985,7 +985,8 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       console.error('ElevenLabs bağlantı hatası:', err && err.message);
       if (!res.headersSent) return xiFail({ kind: 'net', message: "ElevenLabs'e bağlanılamadı." });
     }
-  });
+  };
+  app.post('/api/tts', ttsHandler);
 
   // Önbellek 800 dosyayı aşarsa en eskileri silinir.
   let trimming = false;
@@ -1005,12 +1006,15 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
 
   // Konuşma tanıma: kaydedilen ses ElevenLabs'e gönderilir, metin döner.
   let groqSttDownUntil = 0;
+  // Whisper'a ipucu: Jarvis'e söylenen sık kelimeler ve uygulama adları (yanlış duymayı azaltır)
+  const STT_PROMPT = 'Jarvis, haritayı aç, hava durumu, döviz kuru, altın, sistem bilgisi, takvim, kamera, zamanlayıcı, sesi aç, sesi kıs, YouTube, Spotify, WhatsApp, Discord, Steam, Chrome, Valorant.';
   async function groqStt(buf, type) {
     const fd = new FormData();
     fd.append('model', 'whisper-large-v3-turbo');
     fd.append('language', 'tr');
     fd.append('response_format', 'json');
     fd.append('temperature', '0');
+    fd.append('prompt', STT_PROMPT); // sık kelimeler doğru yazılsın (Jarvis, harita, uygulama adları)
     fd.append('file', new Blob([buf], { type }), type.includes('ogg') ? 'ses.ogg' : type.includes('wav') ? 'ses.wav' : 'ses.webm');
     const r = await fetch(`${groq.BASE}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${cfg('groqKey')}` }, body: fd, signal: AbortSignal.timeout(20_000) });
     if (!r.ok) throw Object.assign(new Error(`Groq konuşma tanıma hatası (${r.status}): ${(await r.text().catch(() => '')).slice(0, 160)}`), { status: r.status });
@@ -1018,7 +1022,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     return typeof j.text === 'string' ? j.text.trim() : '';
   }
 
-  app.post('/api/stt', express.raw({ type: 'audio/*', limit: '15mb' }), async (req, res) => {
+  const sttHandler = async (req, res) => {
     const key = cfg('xiKey');
     if (!key && !cfg('groqKey')) return res.status(503).json({ message: 'Konuşarak kullanmak için AYARLAR → Beyin bölümünden Groq anahtarı girin (ücretsiz).' });
     if (!Buffer.isBuffer(req.body) || req.body.length < 1000) return res.json({ text: '' });
@@ -1056,13 +1060,19 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       console.error('ElevenLabs bağlantı hatası:', err && err.message);
       res.status(504).json({ message: "ElevenLabs'e bağlanılamadı." });
     }
-  });
+  };
+  app.post('/api/stt', express.raw({ type: 'audio/*', limit: '15mb' }), sttHandler);
   // Whisper sessizlikte ya da gürültüde video altyazısı "uydurur" (ör. "Abone olmayı unutmayın"). Bunlar konuşma sayılmaz.
   const STT_GHOSTS = /^(altyazı.*|.*abone ol.*|.*izlediğiniz için teşekkür.*|.*beğen(meyi)? ?(ve|,) ?abone.*|müzik|\[müzik\]|\(alkış\)|alkış|sesli betimleme.*|www\..*|.*m\.k\.?|\.+|…)$/;
   function cleanStt(t) {
     const x = String(t || '').trim();
     const low = x.toLocaleLowerCase('tr-TR').replace(/[!?…]+$/, '').trim();
-    return !x || STT_GHOSTS.test(low) || STT_GHOSTS.test(low.replace(/\.$/, '')) ? '' : x;
+    if (!x || STT_GHOSTS.test(low) || STT_GHOSTS.test(low.replace(/\.$/, ''))) return '';
+    // Sessizlikte ipucu metninin kendisi geri gelebilir: uzun ve tamamen ipucundan oluşuyorsa konuşma sayılmaz
+    const fold = (v) => v.toLocaleLowerCase('tr-TR').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const fx = fold(x);
+    if (fx.length > 24 && fold(STT_PROMPT).includes(fx)) return '';
+    return x;
   }
 
   // ---------- Claude ----------
@@ -1807,7 +1817,8 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
     if (on && !phoneServer) {
       try {
         phoneServer = await phone.startPhoneServer({
-          publicDir: path.join(__dirname, '..', 'public'), getKey: phoneKey, chatHandler, confirmHandler,
+          publicDir: path.join(__dirname, '..', 'public'), getKey: phoneKey, chatHandler, confirmHandler, ttsHandler, sttHandler,
+          certDir: cacheDir ? path.dirname(cacheDir) : null,
           onActivity: (text) => { lastPhone = { text: text.slice(0, 200), at: Date.now() }; },
         });
         phoneErr = '';
@@ -1830,12 +1841,13 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
 
   app.get('/api/phone/info', async (req, res) => {
     const on = Boolean(phoneServer);
-    const urls = phone.lanAddresses().map((ip) => `http://${ip}:${phone.PHONE_PORT}/#k=${phoneKey()}`);
+    const tls = Boolean(phoneServer && phoneServer.tls);
+    const urls = phone.lanAddresses().map((ip) => (tls ? `https://${ip}:${phone.PHONE_TLS_PORT}` : `http://${ip}:${phone.PHONE_PORT}`) + `/#k=${phoneKey()}`);
     const remote = { ...tunnel.state, on: Boolean(cfg('phoneRemote')) };
     const remoteUrl = remote.url ? `${remote.url}/#k=${phoneKey()}` : '';
     if (remoteUrl) urls.unshift(remoteUrl); // uzak adres hem evde hem dışarıda çalışır
     const qr = on && urls[0] ? await QRCode.toDataURL(urls[0], { margin: 1, width: 260, color: { dark: '#0b1418', light: '#e8fbff' } }).catch(() => null) : null;
-    res.json({ on, error: phoneErr, urls: on ? urls : [], qr, last: lastPhone, remote });
+    res.json({ on, error: phoneErr, urls: on ? urls : [], qr, last: lastPhone, remote, tls, remoteActive: Boolean(remoteUrl) });
   });
   app.post('/api/phone/enable', async (req, res) => {
     const on = Boolean(req.body && req.body.on);

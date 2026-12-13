@@ -76,6 +76,7 @@ function setState(next) {
   if (!LABELS[next] || next === state) return;
   state = next;
   orb.setState(next);
+  if (next === 'uyku') setTimeout(startWakeLoop, 500); // uykudayken "Jarvis" diye seslenince uyanır
   statusEl.textContent = LABELS[next];
   document.body.dataset.state = next;
 }
@@ -348,8 +349,42 @@ async function listenTurn(opts = {}) {
   await handleUserText(text, my);
 }
 
+// Kısa panel komutları: yapay zekâya sorulmadan anında yapılır ("harita", "haritayı aç", "kurları göster"…)
+const AC = 'a[çc](ar m[ıi]s[ıi]n|abilir misin|s[ıi]na|sana|[ıi]n)?';
+const GO = `(${AC}|g[öo]ster(ir misin|sene)?|getir)`;
+const QUICK = [
+  { re: new RegExp(`^(harita|haritay[ıi]|haritaya bak|harita ${AC}|haritay[ıi] ${GO}|b[üu]y[üu]k harita(y[ıi])?( ${GO})?)$`, 'u'), act: () => openMap(), say: 'Haritayı açtım efendim.' },
+  { re: /^haritay[ıi] kapa(t)?$/u, act: () => closeMap(), say: 'Haritayı kapattım efendim.' },
+  { re: new RegExp(`^(hava durum\\p{L}*|hava panel\\p{L}*|hava tahmin\\p{L}*) ${GO}$`, 'u'), act: () => openWeather(), say: 'Hava durumunu açtım efendim.' },
+  { re: new RegExp(`^((d[öo]viz|kur|piyasa|alt[ıi]n|borsa)\\p{L}*)( (d[öo]viz|kur|piyasa|alt[ıi]n)\\p{L}*)?( panel\\p{L}*)? ${GO}$`, 'u'), act: () => openFx(), say: 'Kurları açtım efendim.' },
+  { re: new RegExp(`^sistem\\p{L}*( (bilgi|panel)\\p{L}*)? ${GO}$`, 'u'), act: () => openSys(), say: 'Sistem bilgisini açtım efendim.' },
+  { re: new RegExp(`^(takvim\\p{L}*|saat(i|leri)?|d[üu]nya saat\\p{L}*) ${GO}$`, 'u'), act: () => openClock(), say: 'Takvimi açtım efendim.' },
+  { re: /^(kapat|kapa|paneli kapat|pencereyi kapat|hepsini kapat|panelleri kapat|geri d[öo]n)$/u, when: () => anyPanelOpen(), act: () => closePanels(), say: 'Kapattım efendim.' },
+];
+const PANEL_IDS = ['map-modal', 'wx-modal', 'fx-modal', 'sys-modal', 'clock-modal', 'contacts-modal'];
+const anyPanelOpen = () => PANEL_IDS.some((id) => $(id) && !$(id).hidden);
+function closePanels() { closeMap(); closeWeather(); closeFx(); closeSys(); closeClock(); closeContacts(); }
+function quickCommand(text) {
+  const t = String(text).toLocaleLowerCase('tr-TR').replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/^((hey|hi|tamam|peki|şimdi|simdi) )?(jarvis|carvis|çarvis|jarvıs)( |$)/u, '').replace(/( (lütfen|lutfen|efendim|hemen|bakalım|bakalim))+$/u, '').trim();
+  if (!t || t.length > 40) return null;
+  return QUICK.find((q) => q.re.test(t) && (!q.when || q.when())) || null;
+}
+
 async function handleUserText(text, my) {
   if (my !== session) return;
+  const qc = quickCommand(text);
+  if (qc) {
+    lastActive = Date.now();
+    showNotice('');
+    setYou(text);
+    try { qc.act(); } catch (err) { console.error(err); }
+    setBot(qc.say);
+    speaker.announce(qc.say);
+    if (stayAwake()) setTimeout(() => { if (my === session) listenTurn(); }, 1200);
+    else setState('uyku');
+    return;
+  }
   const cz = text.match(/kamera\S*\s*(büyüt|tam ekran|küçült)/i);
   if (cz && text.length < 50) { // "kamerayı büyüt / küçült"
     const big = !/küçült/i.test(cz[1]);
@@ -991,6 +1026,8 @@ async function refreshPhone() {
     $('phone-box').hidden = !j.on;
     if (j.qr) $('phone-qr').src = j.qr;
     $('phone-url').textContent = j.urls.length ? j.urls[0].replace(/#k=.*/, '  (karekodda anahtar da var)') : '';
+    const lanTls = j.urls.length && /^https:\/\/\d/.test(j.urls[0]);
+    $('phone-tls').hidden = !lanTls;
     $('phone-msg').textContent = j.error ? '✗ ' + j.error : j.on && !j.urls.length ? 'Bilgisayar bir Wi-Fi ağına bağlı görünmüyor.' : j.on ? '✓ Telefondan bağlanmaya hazır.' : '';
     $('phone-msg').className = 'test-line ' + (j.error ? 'err' : 'ok');
     const r = j.remote || {};
@@ -2102,6 +2139,56 @@ const AWAKE_KEY = 'jarvis.awake';
 function stayAwake() { return pref(AWAKE_KEY, '1') === '1'; }
 $('set-awake').checked = stayAwake();
 $('set-awake').addEventListener('change', (e) => setPref(AWAKE_KEY, e.target.checked ? '1' : '0'));
+
+// ---------- "Jarvis" diye seslenince uyanma ----------
+// Uykudayken mikrofon dinlenir; bir konuşma duyulunca kısaca yazıya çevrilir. İçinde "Jarvis" geçiyorsa uyanır,
+// arkasından bir istek söylendiyse ("Jarvis, haritayı aç") doğrudan onu yapar. Gürültüde fazla istek gitmesin diye sınırlıdır.
+const WAKEW_KEY = 'jarvis.wakeword';
+function wakeWordOn() { return pref(WAKEW_KEY, '1') === '1'; }
+$('set-wakeword').checked = wakeWordOn();
+$('set-wakeword').addEventListener('change', (e) => { setPref(WAKEW_KEY, e.target.checked ? '1' : '0'); if (e.target.checked && state === 'uyku') startWakeLoop(); else if (!e.target.checked && state === 'uyku') recognizer.abort(); });
+const WAKE_RE = /(^|[^\p{L}])(jarvis|jarvıs|jarviz|jarvi|carvis|carviz|cervis|çarvis|çarviz|javis|jervis|harvis|garvis|şarvis|zarvis|darvis|jarbis|ciarvis|cavis)(\p{L}*)(?![\p{L}])/iu;
+let wakeRun = 0;
+let wakeSends = [];
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+function startWakeLoop() {
+  if (state !== 'uyku' || !wakeWordOn() || micOff || !(recognizer instanceof CloudRecognizer) || !recognizer.supported) return;
+  if (!overlay.hidden || wakeActive) return; // başlat ekranı / zaten dinliyor
+  const my = session;
+  const run = ++wakeRun;
+  const alive = () => state === 'uyku' && my === session && run === wakeRun && wakeWordOn() && !micOff;
+  wakeActive = true;
+  (async () => {
+    try { await wakeLoop(alive); } finally { if (run === wakeRun) wakeActive = false; }
+  })();
+}
+let wakeActive = false;
+setInterval(() => { if (!wakeActive && state === 'uyku') startWakeLoop(); }, 5000); // ayarlar sonradan hazır olursa da başlasın
+async function wakeLoop(alive) {
+  {
+    while (alive()) {
+      const now = Date.now();
+      wakeSends = wakeSends.filter((t) => now - t < 60_000);
+      if (wakeSends.length >= 8) { await pause(4000); continue; } // gürültülü ortamda dakikada en fazla 8 deneme
+      let text = '';
+      try {
+        text = await recognizer.listen(null, { wake: true, onSend: () => wakeSends.push(Date.now()) });
+      } catch { await pause(15_000); continue; } // tanıma şu an çalışmıyor: biraz bekle
+      if (!alive()) return;
+      const m = text && text.match(WAKE_RE);
+      if (!m) { if (text) console.debug('uyku: duyuldu ama "Jarvis" yok:', text); continue; }
+      const rest = text.slice(m.index + m[0].length).replace(/^[\s,.!?;:…-]+/, '').replace(/[\s,.!?…]+$/, '').trim();
+      const before = text.slice(0, m.index).replace(/[\s,.!?…]+$/, '').trim();
+      const ask = rest.length >= 3 ? rest : before.split(/\s+/).length >= 2 ? before : '';
+      orb.pulse();
+      if (!ask || /^(uyan|orada m[ıi]s[ıi]n|burada m[ıi]s[ıi]n|dinle|bak|hey|selam|merhaba|naber)$/iu.test(ask)) { wake(); return; }
+      cancelAll();
+      lastActive = Date.now();
+      handleUserText(ask, session);
+      return;
+    }
+  }
+}
 
 // ---------- El hareketleriyle kontrol ----------
 const GEST_KEY = 'jarvis.gesture';

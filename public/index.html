@@ -461,6 +461,7 @@
           <img id="phone-qr" class="phone-qr" alt="Telefon bağlantı karekodu">
           <p class="help">Telefonun kamerasıyla karekodu okutun ya da aşağıdaki adresi telefonun tarayıcısına yazın. Ana ekrana ekleyip uygulama gibi kullanabilirsiniz.</p>
           <p id="phone-url" class="phone-url"></p>
+          <p id="phone-tls" class="sub" hidden>📱 Telefonda sesli konuşma için güvenli bağlantı kullanılıyor. İlk açılışta telefon "Bağlantınız gizli değil" uyarısı verebilir: <b>Gelişmiş → Devam et</b> (iPhone'da: Ayrıntıları göster → Web sitesini ziyaret et). Sertifika bu bilgisayarın kendisine ait, güvenlidir. Sonra küreye dokunup konuşun.</p>
           <label class="check"><input id="set-phone-remote" type="checkbox"> Evin dışından da bağlan (mobil veriyle, her yerden)</label>
           <p id="phone-remote-msg" class="test-line"></p>
           <button id="phone-newkey" type="button" class="wide">Yeni bağlantı anahtarı (eski telefonların erişimini keser)</button>
@@ -481,6 +482,7 @@
           <select id="set-mic"><option value="">Windows varsayılanı</option></select>
         </label>
         <label class="check"><input id="set-awake" type="checkbox" checked> Kendiliğinden uyku moduna geçmesin (sürekli dinler; uyutmak için çift alkış ya da ☾)</label>
+        <label class="check"><input id="set-wakeword" type="checkbox" checked> Uykudayken "Jarvis" deyince uyansın (ör. "Jarvis, haritayı aç")</label>
         <label class="check"><input id="set-barge" type="checkbox" checked> Jarvis konuşurken sözünü kesebileyim (konuşmaya başlayınca susup sizi dinler)</label>
         <p id="cam-msg" class="test-line"></p>
       </section>

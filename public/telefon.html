@@ -14,8 +14,12 @@
     <button id="speak-toggle" type="button" class="chip" title="Cevapları sesli oku">🔊</button>
   </header>
   <main id="log" aria-live="polite">
-    <div class="msg bot">Merhaba efendim. Bilgisayardaki Jarvis'e buradan yazabilir, klavyedeki 🎤 ile konuşabilir ya da fotoğraf gönderebilirsiniz.</div>
+    <div class="msg bot">Merhaba efendim. Aşağıdaki küreye bir kez dokunun, bilgisayardaki gibi sesli konuşalım. Yazabilir ya da fotoğraf da gönderebilirsiniz.</div>
   </main>
+  <div class="talkbar">
+    <button id="talk" type="button" class="talk" aria-label="Sesli sohbet"><span class="core"></span></button>
+    <div id="talk-label" class="talk-label">Dokun, konuşalım</div>
+  </div>
   <div id="quick" class="quick">
     <button type="button" data-q="Hava nasıl?">☁ Hava</button>
     <button type="button" data-q="Dolar ve altın ne kadar?">₺ Kur</button>
@@ -24,8 +28,7 @@
   </div>
   <form id="form" autocomplete="off">
     <label class="photo" title="Fotoğraf gönder">📷<input id="photo" type="file" accept="image/*" capture="environment" hidden></label>
-    <button id="mic" type="button" title="Konuş" hidden>🎤</button>
-    <input id="text" type="text" placeholder="Jarvis'e yaz ya da klavyeden 🎤" enterkeyhint="send">
+    <input id="text" type="text" placeholder="Jarvis'e yaz…" enterkeyhint="send">
     <button id="send" type="submit">➤</button>
   </form>
   <div id="nokey" class="nokey" hidden>

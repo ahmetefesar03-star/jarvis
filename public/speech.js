@@ -28,6 +28,8 @@ export class CloudRecognizer {
   }
 
   // opts.barge: kullanıcı Jarvis'in sözünü kesti; zaten konuşuyor, beklemeden kaydet.
+  // opts.wake: uyku modunda "Jarvis" diye seslenilmesini bekler: uzun süre sessiz bekler, çok kısa sesleri (tık, öksürük) göndermez.
+  //            opts.onSend() yalnızca kayıt gerçekten yazıya çevrilmeye gönderilirken çağrılır.
   listen(onInterim, opts = {}) {
     return new Promise((resolve, reject) => {
       const stream = this.engine.speechStream || this.engine.stream;
@@ -57,6 +59,8 @@ export class CloudRecognizer {
       let base = opts.base ?? 1; // ortam gürültüsü (en düşük seviye)
       let above = 0;
       let silentMs = 0;
+      let peak = 0;     // konuşmanın (yavaşça sönen) en yüksek seviyesi: sessizlik buna göre de anlaşılır
+      let heardT = 0;   // konuşmanın başladığı an (ms)
       let timer = 0;
 
       const finish = () => {
@@ -70,6 +74,9 @@ export class CloudRecognizer {
       rec.onstop = async () => {
         this.active = null;
         if (aborted || !heard) return resolve('');
+        // Uyku modunda çok kısa sesler (tık, kapı, öksürük) yazıya çevrilmez
+        if (opts.wake && performance.now() - heardT - silentMs < 350) return resolve('');
+        if (opts.onSend) opts.onSend();
         if (onInterim) onInterim('Anlaşılıyor…');
         try {
           const type = (rec.mimeType || 'audio/webm').split(';')[0];
@@ -94,15 +101,21 @@ export class CloudRecognizer {
         const th = Math.min(0.5, Math.max(0.2, base + 0.14));
         if (!heard) {
           if (lv > th) {
-            if (++above >= 3) { heard = true; heardAt = usePcm ? eng.pcmNow() : 0; if (onInterim) onInterim('🎙️ …'); }
+            if (++above >= 3) { heard = true; heardT = performance.now(); heardAt = usePcm ? eng.pcmNow() : 0; peak = lv; if (onInterim) onInterim('🎙️ …'); }
           } else above = 0;
-          if (elapsed > 8000) finish();           // hiç konuşulmadı
-        } else if (lv < th - 0.05) {
-          silentMs += 50;
-          // sustu: kısa cümlede 1,1 sn, uzun konuşmada (düşünerek konuşurken) 1,5 sn beklenir
-          if (silentMs >= (elapsed > 4000 ? 1500 : 1100)) finish();
-        } else silentMs = 0;
-        if (elapsed > 20000) finish();            // en fazla 20 sn
+          if (elapsed > (opts.wake ? 30000 : 8000)) finish(); // hiç konuşulmadı
+        } else {
+          peak = lv > peak ? peak + (lv - peak) * 0.4 : peak - (peak - lv) * 0.004;
+          // Sessizlik: eşiğin altı YA DA konuşma seviyesinin belirgin altı (fan, TV gibi sürekli gürültüde de cümle sonu anlaşılır)
+          const quiet = lv < th - 0.05 || (peak - base > 0.2 && lv < base + (peak - base) * 0.42);
+          if (quiet) {
+            silentMs += 50;
+            // sustu: kısa cümlede 1,1 sn, uzun konuşmada (düşünerek konuşurken) 1,5 sn beklenir
+            if (silentMs >= (performance.now() - heardT > 4000 ? 1500 : 1100)) finish();
+          } else silentMs = 0;
+          if (performance.now() - heardT > (opts.wake ? 9000 : 15000)) finish(); // en fazla 15 sn konuşma
+        }
+        if (elapsed > (opts.wake ? 40000 : 24000)) finish();
       }, 50);
 
       this.active = { stop: finish, abort: () => { aborted = true; finish(); } };
