@@ -1055,6 +1055,7 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
 
   // Konuşma tanıma: kaydedilen ses ElevenLabs'e gönderilir, metin döner.
   let groqSttDownUntil = 0;
+  let groqSttDaily = false; // Groq günlük ücretsiz ses sınırı doldu mu
   // Whisper'a ipucu: Jarvis'e söylenen sık kelimeler ve uygulama adları (yanlış duymayı azaltır)
   // Whisper'a ipucu: Jarvis'e söylenen sık kelimeler, uygulama adları; Türkçe içinde İngilizce kelimeler de doğru yazılsın
   const STT_PROMPT = "Jarvis, haritayı aç. WhatsApp uygulamasını aç, YouTube'da video aç, Spotify'da şarkı çal. TikTok, Instagram, Discord, Steam, Chrome, Google, Netflix, Valorant. Open YouTube, play music.";
@@ -1070,7 +1071,14 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
       fd.append('prompt', STT_PROMPT); // sık kelimeler doğru yazılsın (Jarvis, harita, uygulama adları)
       fd.append('file', new Blob([buf], { type }), type.includes('ogg') ? 'ses.ogg' : type.includes('wav') ? 'ses.wav' : 'ses.webm');
       const r = await fetch(`${groq.BASE}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${cfg('groqKey')}` }, body: fd, signal: AbortSignal.timeout(20_000) });
-      if (!r.ok) throw Object.assign(new Error(`Groq konuşma tanıma hatası (${r.status}): ${(await r.text().catch(() => '')).slice(0, 160)}`), { status: r.status });
+      if (!r.ok) {
+        const body = await r.text().catch(() => '');
+        // Ne kadar beklenmeli: retry-after başlığı ya da "try again in 7.5s / 2m3s"
+        let wait = Number(r.headers.get('retry-after')) || 0;
+        const m = body.match(/try again in\s+(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?/i);
+        if (m) wait = Math.max(wait, (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0));
+        throw Object.assign(new Error(`Groq konuşma tanıma hatası (${r.status}): ${body.slice(0, 160)}`), { status: r.status, wait, daily: /per day|\b(ASD|RPD|TPD)\b/i.test(body) });
+      }
       const j = await r.json();
       return { text: typeof j.text === 'string' ? j.text.trim() : '', lang: j.language || '' };
     };
@@ -1108,14 +1116,22 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     if (!key && !cfg('groqKey') && !cfg('cloudKey')) return res.status(503).json({ message: 'Konuşarak kullanmak için AYARLAR → Beyin bölümünden Groq anahtarı girin (ücretsiz).' });
     if (!Buffer.isBuffer(req.body) || req.body.length < 1000) return res.json({ text: '' });
     const type = String(req.headers['content-type'] || 'audio/webm').split(';')[0];
+    const spec = req.headers['x-jarvis-spec'] === '1';
     const now = () => Date.now();
     // Sıra: Groq Whisper (ücretsiz, hızlı) → Gemini (ücretsiz) → ElevenLabs (kotası varsa). Biri olmazsa sessizce diğerine geçilir.
     const tryGroq = async (force) => {
       if (!cfg('groqKey') || (!force && now() < groqSttDownUntil)) return null;
-      try { return cleanStt(await groqStt(req.body, type)); } catch (err) {
+      try { const t = cleanStt(await groqStt(req.body, type)); groqSttDaily = false; return t; } catch (err) {
         console.error(err.message);
-        // 429 (dakikalık sınır): kısa bekle; anahtar hatası: 10 dk
-        groqSttDownUntil = now() + (err.status === 401 ? 600_000 : err.status === 429 ? 8_000 : 20_000);
+        if (err.status === 429) {
+          groqSttDaily = Boolean(err.daily);
+          // Dakikalık sınır birkaç saniyede açılır: asıl (erken olmayan) istekte bekleyip bir kez daha denenir
+          if (!spec && !err.daily && err.wait > 0 && err.wait <= 6) {
+            await sleep(err.wait * 1000 + 200);
+            try { return cleanStt(await groqStt(req.body, type)); } catch (e2) { console.error(e2.message); }
+          }
+          groqSttDownUntil = now() + Math.min(6 * 3600, Math.max(err.wait || 8, 3)) * 1000;
+        } else groqSttDownUntil = now() + (err.status === 401 ? 600_000 : 20_000);
         return null;
       }
     };
@@ -1159,6 +1175,8 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     };
     let t = await tryGroq(false);
     if (t !== null) return res.json({ text: t });
+    // Erken tanıma isteği: yedekleri (Gemini/ElevenLabs kotası) harcamaz; cümle bitince asıl istek gelir
+    if (spec) return res.status(503).json({ message: 'erken tanıma atlandı', soft: true });
     t = await tryGemini();
     if (t !== null) return res.json({ text: t });
     const xi = await tryXi();
@@ -1166,10 +1184,12 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
     // Hepsi olmadı: Groq'u beklemeden bir kez daha dene (dakikalık sınır çoğu zaman hemen açılır)
     if (cfg('groqKey')) { await sleep(1200); t = await tryGroq(true); if (t !== null) return res.json({ text: t }); }
     const freeOk = cfg('groqKey') || cfg('cloudKey');
-    const message = xi && xi.err && !freeOk
-      ? 'Konuşma tanıma: ' + xi.err + ' Ücretsiz devam etmek için AYARLAR → Beyin bölümüne Groq anahtarı girin.'
-      : SOFT_MSG;
-    res.status(502).json({ message, soft: true });
+    let message = SOFT_MSG;
+    let soft = true;
+    if (xi && xi.err && !freeOk) { message = 'Konuşma tanıma: ' + xi.err + ' Ücretsiz devam etmek için AYARLAR → Beyin bölümüne Groq anahtarı girin (console.groq.com, ücretsiz).'; soft = false; }
+    else if (groqSttDaily && !cfg('cloudKey')) { message = "Groq'un bugünkü ücretsiz konuşma tanıma sınırı doldu. Konuşmaya devam etmek için AYARLAR → Beyin bölümüne ücretsiz Gemini anahtarı da girin (aistudio.google.com) ya da yazarak sorun."; soft = false; }
+    else if (cfg('groqKey') && now() < groqSttDownUntil) { message = `Konuşma tanıma sınırı doldu, ${Math.ceil((groqSttDownUntil - now()) / 1000)} sn sonra yeniden açılır. Bu arada yazarak sorabilirsiniz.`; }
+    res.status(502).json({ message, soft });
   };
   app.post('/api/stt', express.raw({ type: 'audio/*', limit: '15mb' }), sttHandler);
   // Whisper sessizlikte ya da gürültüde video altyazısı "uydurur" (ör. "Abone olmayı unutmayın"). Bunlar konuşma sayılmaz.

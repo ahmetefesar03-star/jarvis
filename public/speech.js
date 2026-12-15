@@ -75,17 +75,20 @@ export class CloudRecognizer {
 
       // Konuşmadan önceki uzun sessizlik gönderilmez (daha hızlı tanıma, daha az "uydurma" cümle)
       const rangeFrom = () => (heardAt ? Math.max(pcmFrom, heardAt - Math.round(eng.pcmRate * 0.8)) : pcmFrom);
-      const sttPost = async (body, type, signal) => {
-        const r = await fetch('/api/stt', { method: 'POST', headers: { 'Content-Type': type }, body, signal });
+      const sttPost = async (body, type, signal, isSpec = false) => {
+        const headers = { 'Content-Type': type };
+        if (isSpec) headers['X-Jarvis-Spec'] = '1'; // erken tanıma: ücretsiz sınır doluysa sunucu hiç denemez
+        const r = await fetch('/api/stt', { method: 'POST', headers, body, signal });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw Object.assign(new Error(j.message || 'stt'), { code: 'cloud', message: j.message, soft: Boolean(j.soft) });
         return typeof j.text === 'string' ? j.text.trim() : '';
       };
-      const sttPcm = (signal) => {
+      const sttPcm = (signal, isSpec = false) => {
         const pcm = eng.pcmRange(rangeFrom());
         if (!pcm.length) return Promise.resolve(''); // mikrofon kapandı: gönderilecek ses yok
-        return sttPost(encodeWav(pcm, eng.pcmRate), 'audio/wav', signal);
+        return sttPost(encodeWav(pcm, eng.pcmRate), 'audio/wav', signal, isSpec);
       };
+      let specLeft = 2; // bir konuşmada en fazla 2 erken tanıma (ücretsiz dakikalık sınır çabuk dolmasın)
 
       // Erken tanıma: kısa bir duraklamada kayıt arka planda yazıya çevrilmeye başlar. Konuşma sürerse sonucu atılır;
       // gerçekten susulduysa hazır sonuç kullanılır (beklemeden cevap, ama söz de kesilmez).
@@ -110,7 +113,8 @@ export class CloudRecognizer {
         } catch (err) {
           if (aborted) { stopAll(); return resolve(''); }
           if (silentMs === 0 && !finished) { resolving = false; return; } // yeniden konuşmaya başladı: dinlemeye devam
-          if (!sp || (err && err.code === 'cloud')) return fail(err);
+          if (!sp) return fail(err);
+          // Erken tanıma olmadı (sınır/yoğunluk): cümle atılmaz, tamamı bir kez normal yoldan yazıya çevrilir
           try { text = await sttPcm(); } catch (e2) { return fail(e2); }
         }
         if (spec === sp) spec = null;
@@ -191,7 +195,7 @@ export class CloudRecognizer {
               extending += 50;
               if (extending >= 2200) { extending = 0; extendLeft = 0; this.hearing = false; stopAll(); if (onInterim) onInterim('Anlaşılıyor…'); resolve(lastText); }
             } else if (!resolving) {
-              if (!spec && silentMs >= 550 && !opts.wake) { const ctl = new AbortController(); spec = { ctl, p: sttPcm(ctl.signal) }; spec.p.catch(() => {}); }
+              if (!spec && specLeft > 0 && silentMs >= 550 && !opts.wake) { specLeft--; const ctl = new AbortController(); spec = { ctl, p: sttPcm(ctl.signal, true) }; spec.p.catch(() => {}); }
               if (silentMs >= (opts.wake ? 900 : hold())) { this.hearing = false; finalize(); }
             }
           } else if (silentMs >= hold()) finish();

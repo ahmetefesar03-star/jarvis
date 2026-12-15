@@ -125,9 +125,10 @@ function showNotice(text) {
 // Geçici uyarı: bir kez görünür, birkaç saniye sonra kaybolur; aynı uyarı 10 dk içinde tekrar gösterilmez
 const flashSeen = new Map();
 function flashNotice(text, ms = 5000) {
-  const last = flashSeen.get(text) || 0;
+  const k = text.replace(/\d+/g, '#'); // "12 sn sonra" / "8 sn sonra" aynı uyarı sayılır
+  const last = flashSeen.get(k) || 0;
   if (Date.now() - last < 600_000) return;
-  flashSeen.set(text, Date.now());
+  flashSeen.set(k, Date.now());
   showNotice(text);
   noticeTimer = setTimeout(() => { if (noticeEl.textContent === text) { noticeEl.textContent = ''; noticeEl.hidden = true; } }, ms);
 }
@@ -369,7 +370,8 @@ async function listenTurn(opts = {}) {
     setYou('');
     if (err.code === 'cloud') {
       // Konuşma tanıma bir anlık olmadı (kota, yoğunluk, bağlantı): uyarı bir kez görünüp kaybolur, dinleme sürer
-      flashNotice(recognitionErrorMessage(err.code, err.message));
+      const m = recognitionErrorMessage(err.code, err.message);
+      if (err.soft === false) showNotice(m); else flashNotice(m); // çözüm gerektiren hata ekranda kalır
       if (stayAwake()) {
         setTimeout(() => { if (my === session && state === 'dinliyor') listenTurn(); }, 1500);
         return;
@@ -379,6 +381,7 @@ async function listenTurn(opts = {}) {
     return;
   }
   if (my !== session) return;
+  if (text && /^(Konuşma tanıma|Groq)/.test(noticeEl.textContent)) showNotice(''); // tanıma yeniden çalıştı: eski uyarı kalkar
   if (!text) {
     setYou('');
     if (stayAwake()) { // uyumadan dinlemeye devam et
