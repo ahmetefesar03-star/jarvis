@@ -116,9 +116,20 @@ function revealFinish(full) {
   botEl.textContent = t ? `Jarvis: ${t}` : '';
 }
 function setActivity(text) { activityEl.textContent = text || ''; }
+let noticeTimer = 0;
 function showNotice(text) {
+  clearTimeout(noticeTimer);
   noticeEl.textContent = text || '';
   noticeEl.hidden = !text;
+}
+// Geçici uyarı: bir kez görünür, birkaç saniye sonra kaybolur; aynı uyarı 10 dk içinde tekrar gösterilmez
+const flashSeen = new Map();
+function flashNotice(text, ms = 5000) {
+  const last = flashSeen.get(text) || 0;
+  if (Date.now() - last < 600_000) return;
+  flashSeen.set(text, Date.now());
+  showNotice(text);
+  noticeTimer = setTimeout(() => { if (noticeEl.textContent === text) { noticeEl.textContent = ''; noticeEl.hidden = true; } }, ms);
 }
 
 // ---------- Onay penceresi ----------
@@ -356,7 +367,14 @@ async function listenTurn(opts = {}) {
   } catch (err) {
     if (my !== session) return;
     setYou('');
-    showNotice(recognitionErrorMessage(err.code, err.message));
+    if (err.code === 'cloud') {
+      // Konuşma tanıma bir anlık olmadı (kota, yoğunluk, bağlantı): uyarı bir kez görünüp kaybolur, dinleme sürer
+      flashNotice(recognitionErrorMessage(err.code, err.message));
+      if (stayAwake()) {
+        setTimeout(() => { if (my === session && state === 'dinliyor') listenTurn(); }, 1500);
+        return;
+      }
+    } else showNotice(recognitionErrorMessage(err.code, err.message));
     setState('uyku');
     return;
   }
@@ -2914,13 +2932,19 @@ const SCREEN_WORDS = /(ekran|burada|burda|şura|bura|(^|\s)(bu|şu)(\s|$)|bunu|�
 const NO_SCREEN = /(sesi\s*(aç|kıs|yükselt|azalt)|sessize al|müziği|şarkıyı|zamanlayıcı|alarm|hava durumu|hava nasıl|dolar|euro|altın|kurlar|haberler|hatırla|unut|takip et|iyi geceler)/i;
 // Komut gibi isteklerde ("sesi aç", "WhatsApp'ı aç") ekran gönderilmez: gereksiz yere komut onayı çıkmasın
 function wantsScreen(text) {
-  if (SCREEN_WORDS.test(text)) return true;
+  if (SCREEN_WORDS.test(text)) return !(APP_OPEN_RE.test(text) && text.length < 45 && !/ekran/i.test(text));
+  if (screenAuto) return false; // arka planda izlerken sohbet/komutlarda ekran gönderilmez
   return !(NO_SCREEN.test(text) || (APP_OPEN_RE.test(text) && text.length < 45));
 }
-async function startScreen() {
-  if (screenStream) return;
+let screenAuto = false; // arka planda kendiliğinden açıldı: yalnızca ekranla ilgili sorularda görüntü gider
+let screenDisp = '';
+const whichDisplay = () => fetch('/api/screen/which').then((r) => r.json()).catch(() => ({ id: '', count: 1 }));
+async function startScreen(auto = false) {
+  if (screenStream) { if (!auto) screenAuto = false; return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) throw new Error('Ekran paylaşımı desteklenmiyor.');
+  screenDisp = (await whichDisplay()).id || '';
   screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: false });
+  screenAuto = auto;
   const v = $('scr-live');
   v.srcObject = screenStream;
   v.hidden = false;
@@ -2928,9 +2952,10 @@ async function startScreen() {
   $('scr-state').hidden = false;
   $('scr-zoom').hidden = false;
   await v.play().catch(() => {});
-  screenStream.getVideoTracks()[0]?.addEventListener('ended', stopScreen);
+  screenStream.getVideoTracks()[0]?.addEventListener('ended', () => stopScreen());
 }
-function stopScreen() {
+function stopScreen(keepPref = false) {
+  if (!keepPref && screenAuto && screenStream) screenAutoOff = true; // kullanıcı kapattı: bu oturumda kendiliğinden açılmasın
   if (screenStream) screenStream.getTracks().forEach((t) => t.stop());
   screenStream = null;
   const v = $('scr-live');
@@ -2942,6 +2967,24 @@ function stopScreen() {
   setScrBig(false);
 }
 async function screenFrame() {
+  // Birden çok monitör: fare başka ekrana geçtiyse paylaşım o ekrana taşınır (hangi ekrandaysanız onu görür)
+  const d = await whichDisplay();
+  if (screenStream && d.count > 1 && d.id && d.id !== screenDisp) {
+    const auto = screenAuto;
+    stopScreen(true);
+    await startScreen(auto).catch(() => {});
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  const track = screenStream && screenStream.getVideoTracks()[0];
+  // Jarvis arka plandayken (küçültülmüş/başka pencere altında) video karesi donabilir: kare doğrudan izden alınır
+  if (track && typeof ImageCapture === 'function') {
+    try {
+      const bmp = await new ImageCapture(track).grabFrame();
+      const shot = await toJpeg(bmp, bmp.width, bmp.height, 1920);
+      bmp.close && bmp.close();
+      return shot;
+    } catch { /* video yolundan dene */ }
+  }
   const v = $('scr-live');
   if (!v.videoWidth) await new Promise((r) => setTimeout(r, 600));
   if (!v.videoWidth) throw new Error('Ekran görüntüsü alınamadı.');
@@ -2986,6 +3029,19 @@ const syncCopyBtns = () => {
 };
 new MutationObserver(syncCopyBtns).observe(youEl, { childList: true, characterData: true, subtree: true });
 new MutationObserver(syncCopyBtns).observe(botEl, { childList: true, characterData: true, subtree: true });
+// Arka planda ekranı izle (masaüstü uygulamasında açılışta kendiliğinden başlar)
+const SCREEN_AUTO_KEY = 'jarvis.screenAuto';
+let screenAutoOff = false;
+$('set-screen-auto').checked = pref(SCREEN_AUTO_KEY, '1') === '1';
+$('set-screen-auto').addEventListener('change', (e) => {
+  setPref(SCREEN_AUTO_KEY, e.target.checked ? '1' : '0');
+  if (e.target.checked) { screenAutoOff = false; autoScreen(); } else if (screenAuto) stopScreen(true);
+});
+function autoScreen() {
+  if (!IS_APP || screenStream || screenAutoOff || pref(SCREEN_AUTO_KEY, '1') !== '1') return;
+  startScreen(true).catch((err) => console.warn('ekran izlenemedi:', err && err.message));
+}
+setTimeout(autoScreen, 1500);
 $('copy-you').addEventListener('click', () => copyText(capText(youEl), '📋 Sorunuz kopyalandı.'));
 $('copy-bot').addEventListener('click', () => copyText(lastAnswer.text.trim() || capText(botEl), '📋 Cevap kopyalandı.'));
 

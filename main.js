@@ -3,7 +3,7 @@
 // JARVIS masaüstü uygulaması (Electron ana süreci).
 // Sunucu uygulamanın içinde çalışır; ayrı Node.js kurulumu veya tarayıcı gerekmez.
 
-const { app, BrowserWindow, Menu, session, shell, safeStorage, desktopCapturer } = require('electron');
+const { app, BrowserWindow, Menu, session, shell, safeStorage, desktopCapturer, screen } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -20,6 +20,13 @@ if (!app.requestSingleInstanceLock()) {
     win.focus();
   });
 
+  // Farenin bulunduğu monitör (kullanıcı o an hangi ekrandaysa)
+  const cursorDisplay = () => {
+    try {
+      const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+      return { id: String(d.id), count: screen.getAllDisplays().length };
+    } catch { return { id: '', count: 1 }; }
+  };
   app.whenReady().then(async () => {
     const { createStore } = require('./server/config');
     const { startServer } = require('./server/server');
@@ -40,6 +47,7 @@ if (!app.requestSingleInstanceLock()) {
       onQuit: () => app.quit(),
       version: app.getVersion(),
       getIcon: async (file) => (await app.getFileIcon(file, { size: 'normal' })).toPNG(),
+      cursorDisplay,
     });
     // Açılıştan biraz sonra ve 6 saatte bir yeni sürüm var mı bak.
     setTimeout(() => updater.check(), 8000);
@@ -57,8 +65,13 @@ if (!app.requestSingleInstanceLock()) {
     // "Ekrana bak": Jarvis'in sayfası ekran görüntüsü isteyince birincil ekranı verir (yalnızca görüntü, ses yok).
     ses.setDisplayMediaRequestHandler((request, callback) => {
       if (!String(request.securityOrigin || (request.frame && request.frame.url) || '').startsWith(origin)) return callback({});
+      // Birden çok monitör varsa fare hangi ekrandaysa o paylaşılır
       desktopCapturer.getSources({ types: ['screen'] })
-        .then((sources) => callback(sources[0] ? { video: sources[0] } : {}))
+        .then((sources) => {
+          const id = cursorDisplay().id;
+          const src = sources.find((x) => String(x.display_id) === id) || sources[0];
+          callback(src ? { video: src } : {});
+        })
         .catch(() => callback({}));
     });
 

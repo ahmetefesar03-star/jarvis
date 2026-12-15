@@ -78,7 +78,7 @@ export class CloudRecognizer {
       const sttPost = async (body, type, signal) => {
         const r = await fetch('/api/stt', { method: 'POST', headers: { 'Content-Type': type }, body, signal });
         const j = await r.json().catch(() => ({}));
-        if (!r.ok) throw Object.assign(new Error(j.message || 'stt'), { code: 'cloud', message: j.message });
+        if (!r.ok) throw Object.assign(new Error(j.message || 'stt'), { code: 'cloud', message: j.message, soft: Boolean(j.soft) });
         return typeof j.text === 'string' ? j.text.trim() : '';
       };
       const sttPcm = (signal) => {

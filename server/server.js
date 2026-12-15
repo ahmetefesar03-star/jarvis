@@ -52,7 +52,7 @@ const XI_BASE = (process.env.JARVIS_TEST_ELEVENLABS_URL || 'https://api.elevenla
 class RefusalError extends Error {}
 class AbortedError extends Error {}
 
-function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null, port = 0, getIcon = null, version = '' }) {
+function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null, port = 0, getIcon = null, version = '', cursorDisplay = null }) {
   if (appsFile) {
     setAppsFile(appsFile);
     contacts.setContactsFile(path.join(path.dirname(appsFile), 'kisiler.json'));
@@ -1101,54 +1101,75 @@ function startServer({ store, appsFile, cacheDir, updater = null, onQuit = null,
   }
   let geminiSttDownUntil = 0;
 
+  let xiSttDownUntil = 0; // ElevenLabs kotası/anahtarı bitti: saatlerce hiç denenmez, ücretsiz sağlayıcılar kullanılır
+  const SOFT_MSG = 'Konuşma tanıma şu an çalışmadı, bir daha söyler misiniz?';
   const sttHandler = async (req, res) => {
     const key = cfg('xiKey');
     if (!key && !cfg('groqKey') && !cfg('cloudKey')) return res.status(503).json({ message: 'Konuşarak kullanmak için AYARLAR → Beyin bölümünden Groq anahtarı girin (ücretsiz).' });
     if (!Buffer.isBuffer(req.body) || req.body.length < 1000) return res.json({ text: '' });
     const type = String(req.headers['content-type'] || 'audio/webm').split(';')[0];
-    // Önce Groq Whisper (ücretsiz, çok hızlı); olmazsa ElevenLabs
-    if (cfg('groqKey') && Date.now() > groqSttDownUntil) {
-      try {
-        return res.json({ text: cleanStt(await groqStt(req.body, type)) });
-      } catch (err) {
+    const now = () => Date.now();
+    // Sıra: Groq Whisper (ücretsiz, hızlı) → Gemini (ücretsiz) → ElevenLabs (kotası varsa). Biri olmazsa sessizce diğerine geçilir.
+    const tryGroq = async (force) => {
+      if (!cfg('groqKey') || (!force && now() < groqSttDownUntil)) return null;
+      try { return cleanStt(await groqStt(req.body, type)); } catch (err) {
         console.error(err.message);
-        groqSttDownUntil = Date.now() + (err.status === 401 ? 600_000 : 30_000);
-        if (!key && !cfg('cloudKey')) return res.status(502).json({ message: 'Konuşma tanıma şu an çalışmadı, bir daha söyler misiniz?' });
+        // 429 (dakikalık sınır): kısa bekle; anahtar hatası: 10 dk
+        groqSttDownUntil = now() + (err.status === 401 ? 600_000 : err.status === 429 ? 8_000 : 20_000);
+        return null;
       }
-    }
-    if (!key && cfg('cloudKey')) {
-      if (Date.now() < geminiSttDownUntil) return res.status(502).json({ message: 'Konuşma tanıma şu an çalışmadı, bir daha söyler misiniz?' });
-      try {
-        return res.json({ text: cleanStt(await geminiStt(req.body, type)) });
-      } catch (err) {
-        console.error(err.message);
-        geminiSttDownUntil = Date.now() + (err.status === 400 || err.status === 403 ? 600_000 : 20_000);
-        return res.status(502).json({ message: 'Konuşma tanıma şu an çalışmadı. Daha iyi tanıma için AYARLAR → Beyin bölümüne ücretsiz Groq anahtarı girin.' });
-      }
-    }
-    const send = async (withLang) => {
-      const fd = new FormData();
-      fd.append('model_id', cfg('sttModel'));
-      fd.append('tag_audio_events', 'false');
-      if (withLang) fd.append('language_code', 'tr');
-      fd.append('file', new Blob([req.body], { type }), type.includes('wav') ? 'ses.wav' : 'ses.webm');
-      return fetch(`${XI_BASE}/v1/speech-to-text`, { method: 'POST', headers: { 'xi-api-key': key }, body: fd });
     };
-    try {
-      let r = await send(true);
-      if (r.status === 400 || r.status === 422) r = await send(false); // dil parametresi kabul edilmezse onsuz dene
-      for (let attempt = 1; r.status === 429 && attempt <= 2; attempt++) { await sleep(800 * attempt); r = await send(true); }
-      if (!r.ok) {
-        const body = await r.text().catch(() => '');
-        console.error(`ElevenLabs konuşma tanıma hatası ${r.status}:`, body.slice(0, 300));
-        return res.status(502).json({ message: 'Konuşma tanıma: ' + xiErrorMessage(r.status, body) });
+    const tryGemini = async () => {
+      if (!cfg('cloudKey') || now() < geminiSttDownUntil) return null;
+      try { return cleanStt(await geminiStt(req.body, type)); } catch (err) {
+        console.error(err.message);
+        geminiSttDownUntil = now() + (err.status === 400 || err.status === 403 ? 600_000 : 20_000);
+        return null;
       }
-      const j = await r.json();
-      res.json({ text: cleanStt(typeof j.text === 'string' ? j.text.trim() : '') });
-    } catch (err) {
-      console.error('ElevenLabs bağlantı hatası:', err && err.message);
-      res.status(504).json({ message: "ElevenLabs'e bağlanılamadı." });
-    }
+    };
+    const tryXi = async () => {
+      if (!key || now() < xiSttDownUntil) return null;
+      const send = async (withLang) => {
+        const fd = new FormData();
+        fd.append('model_id', cfg('sttModel'));
+        fd.append('tag_audio_events', 'false');
+        if (withLang) fd.append('language_code', 'tr');
+        fd.append('file', new Blob([req.body], { type }), type.includes('wav') ? 'ses.wav' : 'ses.webm');
+        return fetch(`${XI_BASE}/v1/speech-to-text`, { method: 'POST', headers: { 'xi-api-key': key }, body: fd, signal: AbortSignal.timeout(20_000) });
+      };
+      try {
+        let r = await send(true);
+        if (r.status === 400 || r.status === 422) r = await send(false); // dil parametresi kabul edilmezse onsuz dene
+        for (let attempt = 1; r.status === 429 && attempt <= 2; attempt++) { await sleep(800 * attempt); r = await send(true); }
+        if (!r.ok) {
+          const body = await r.text().catch(() => '');
+          console.error(`ElevenLabs konuşma tanıma hatası ${r.status}:`, body.slice(0, 300));
+          const msg = xiErrorMessage(r.status, body);
+          const permanent = ['quota', 'key', 'perm', 'paid'].includes(xiProblem(r.status, body).kind);
+          xiSttDownUntil = now() + (permanent ? 6 * 3600_000 : 60_000);
+          return { err: msg, permanent };
+        }
+        const j = await r.json();
+        return cleanStt(typeof j.text === 'string' ? j.text.trim() : '');
+      } catch (err) {
+        console.error('ElevenLabs bağlantı hatası:', err && err.message);
+        xiSttDownUntil = now() + 30_000;
+        return { err: "ElevenLabs'e bağlanılamadı." };
+      }
+    };
+    let t = await tryGroq(false);
+    if (t !== null) return res.json({ text: t });
+    t = await tryGemini();
+    if (t !== null) return res.json({ text: t });
+    const xi = await tryXi();
+    if (typeof xi === 'string') return res.json({ text: xi });
+    // Hepsi olmadı: Groq'u beklemeden bir kez daha dene (dakikalık sınır çoğu zaman hemen açılır)
+    if (cfg('groqKey')) { await sleep(1200); t = await tryGroq(true); if (t !== null) return res.json({ text: t }); }
+    const freeOk = cfg('groqKey') || cfg('cloudKey');
+    const message = xi && xi.err && !freeOk
+      ? 'Konuşma tanıma: ' + xi.err + ' Ücretsiz devam etmek için AYARLAR → Beyin bölümüne Groq anahtarı girin.'
+      : SOFT_MSG;
+    res.status(502).json({ message, soft: true });
   };
   app.post('/api/stt', express.raw({ type: 'audio/*', limit: '15mb' }), sttHandler);
   // Whisper sessizlikte ya da gürültüde video altyazısı "uydurur" (ör. "Abone olmayı unutmayın"). Bunlar konuşma sayılmaz.
@@ -2188,6 +2209,12 @@ Kullanıcı "aydınlat beni", "gündemi anlat", "bugün ne oldu" gibi bir şey d
   });
   app.post('/api/memory/forget-history', (req, res) => { memory.forgetHistory(); res.json({ ok: true }); });
   // Yazılanların geçmişi (kopyala / tekrar sor ekranı)
+  // Canlı ekran: fare hangi monitördeyse (birden çok ekran varsa paylaşım oraya geçer)
+  app.get('/api/screen/which', (req, res) => {
+    let d = { id: '', count: 1 };
+    try { if (cursorDisplay) d = cursorDisplay() || d; } catch { /* yok say */ }
+    res.json(d);
+  });
   app.get('/api/history', (req, res) => res.json({ items: memory.history(String(req.query.q || '').slice(0, 100)) }));
   app.post('/api/history/delete', (req, res) => {
     const b = req.body || {};
