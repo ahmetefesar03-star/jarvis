@@ -17,6 +17,7 @@ const DEFAULTS = {
   xiModel: 'eleven_flash_v2_5',
   homeCity: 'İstanbul',
   sttModel: 'scribe_v1',
+  sttEngine: 'auto',       // auto: ekran kartı varsa yerel (sınırsız) önce · local: hep yerel · cloud: hiç yerel
   brain: 'bulut',          // bulut: bedava Gemini (yoksa bilgisayardaki model) · yerel · karma · claude
   localModel: 'qwen3:8b',
   freeVoice: 'tr-TR-AhmetNeural', // ücretsiz ses (Edge sinir ağı)

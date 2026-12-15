@@ -372,6 +372,7 @@ async function listenTurn(opts = {}) {
       // Konuşma tanıma bir anlık olmadı (kota, yoğunluk, bağlantı): uyarı bir kez görünüp kaybolur, dinleme sürer
       const m = recognitionErrorMessage(err.code, err.message);
       if (err.soft === false) showNotice(m); else flashNotice(m); // çözüm gerektiren hata ekranda kalır
+      if (/kuruluyor/.test(m)) pollLocalStt(); // yerel tanıma kuruluyor: ilerleme ekranda, bitince haber verilir
       if (stayAwake()) {
         setTimeout(() => { if (my === session && state === 'dinliyor') listenTurn(); }, 1500);
         return;
@@ -575,11 +576,12 @@ async function handleUserText(text, my) {
     let sendText = text;
     let autoImg = false;
     let camShot = false;
+    let winShot = false; // ekran gönderildi: önündeki pencere/site adı da eklensin
     if (!images.length && screenStream && wantsScreen(text) && !(liveStream && CAMERA_RE.test(text))) {
       // Canlı ekran paylaşımı açık: soru komut değilse ekranın şu anki hali de gider (Jarvis görüp analiz eder)
       const shot = await screenFrame().catch(() => null);
       if (my !== session) return;
-      if (shot) { images = [shot]; sendText = text + '\n(Ekran canlı paylaşılıyor: ekteki görüntü kullanıcının şu anki ekranı.)'; setActivity('🖥 Ekranınıza bakıyor…'); }
+      if (shot) { images = [shot]; winShot = true; sendText = text + '\n(Ekran canlı paylaşılıyor: ekteki görüntü kullanıcının şu anki ekranı.)'; setActivity('🖥 Ekranınıza bakıyor…'); }
     }
     if (!images.length && liveStream) { // canlı kamera açıkken her mesajda güncel kare gider
       const shot = await liveFrame().catch(() => null);
@@ -593,9 +595,9 @@ async function handleUserText(text, my) {
       setActivity('📷 Ekran görüntüsü alınıyor…');
       const shot = await (screenStream ? screenFrame() : captureScreen()).catch(() => null);
       if (my !== session) return;
-      if (shot) images = [shot];
+      if (shot) { images = [shot]; winShot = true; }
     }
-    await askClaude(autoImg ? text : sendText, onEvent, chatAbort.signal, images, autoImg, camShot);
+    await askClaude(autoImg ? text : sendText, onEvent, chatAbort.signal, images, autoImg, camShot, winShot);
   } catch (err) {
     if (my !== session || err.name === 'AbortError') return;
     const msg = err instanceof ChatError ? err.message : 'Bağlantı kesildi.';
@@ -1020,6 +1022,42 @@ $('free-voice-test').addEventListener('click', (e) => withBusy(e.currentTarget, 
     el.className = 'test-line ok';
   }
 }));
+// ---------- Sınırsız yerel konuşma tanıma (whisper.cpp) ----------
+function showLocalStt(p) {
+  const el = $('lstt-status');
+  if (!p) return;
+  if (!p.supported) { el.textContent = 'Bilgisayarda konuşma tanıma yalnızca Windows uygulamasında çalışır.'; el.className = 'test-line'; $('lstt-install').hidden = true; return; }
+  const kind = p.mode === 'gpu' ? 'ekran kartıyla (hızlı)' : p.mode === 'cpu' ? 'işlemciyle' : '';
+  const pr = p.progress || {};
+  el.textContent = p.installing ? `⏳ Kuruluyor: ${pr.durum || 'hazırlanıyor'}${pr.yuzde != null ? ' %' + pr.yuzde : ''}`
+    : p.installed ? `✓ Kurulu ${kind}: sınırsız, internetsiz, ücretsiz.${p.error ? ' Son hata: ' + p.error : ''}`
+      : p.error ? `✗ Kurulamadı: ${p.error}` : 'Kurulu değil. Groq sınırı dolunca kendiliğinden kurulur ya da şimdi kurun (NVIDIA ekran kartı varsa ~1 GB, yoksa ~190 MB).';
+  el.className = 'test-line' + (p.installed && !p.error ? ' ok' : p.error ? ' err' : '');
+  $('lstt-install').hidden = p.installed || p.installing;
+  $('lstt-bar').hidden = !p.installing;
+  $('lstt-bar-fill').style.width = `${pr.yuzde || 0}%`;
+}
+let lsttPoll = 0;
+async function pollLocalStt() {
+  clearTimeout(lsttPoll);
+  let p = null;
+  try { p = await (await fetch('/api/stt/local')).json(); } catch { return; }
+  showLocalStt(p);
+  if (p.installing) {
+    const pr = p.progress || {};
+    showNotice(`⏳ Sınırsız konuşma tanıma kuruluyor: ${pr.durum || 'hazırlanıyor'}${pr.yuzde != null ? ' %' + pr.yuzde : ''}. Bitince sınır kalmaz.`);
+    lsttPoll = setTimeout(pollLocalStt, 2000);
+  } else if (/kuruluyor/.test(noticeEl.textContent)) {
+    if (p.installed) { showNotice(''); flashNotice('✓ Sınırsız konuşma tanıma hazır: artık sınır yok, istediğiniz kadar konuşun.', 7000); }
+    else if (p.error) showNotice('Yerel konuşma tanıma kurulamadı: ' + p.error);
+  }
+}
+$('lstt-install').addEventListener('click', (e) => withBusy(e.currentTarget, async () => {
+  await fetch('/api/stt/local/install', JSON_POST);
+  pollLocalStt();
+}));
+$('set-stt-engine').addEventListener('change', () => saveSettings().catch(() => {}));
+
 function showPiper(p) {
   const el = $('piper-status');
   if (!p) { el.textContent = ''; return; }
@@ -1208,6 +1246,8 @@ async function openSettings() {
     $('cloud-line').textContent = st.cloudKeySet ? `Model: ${st.cloudModel || 'ilk soruda otomatik seçilecek'}` + (st.cloudErr ? ` · Son hata: ${st.cloudErr}` : '') : '';
     $('cloud-line').className = 'test-line' + (st.cloudErr ? ' err' : st.cloudKeySet ? ' ok' : '');
     $('set-tts-engine').value = st.ttsEngine || 'auto';
+    $('set-stt-engine').value = st.sttEngine || 'auto';
+    showLocalStt(st.localStt);
     $('set-free-voice').value = st.freeVoice || 'tr-TR-AhmetNeural';
     $('set-piper-voice').value = st.piperVoice || 'tr_TR-fahrettin-medium';
     $('set-speech-rate').value = String(st.speechRate || 1.15);
@@ -1261,6 +1301,7 @@ async function saveSettings() {
     abacusKey: $('set-abacus-key').value.trim() || undefined,
     abacusModel: $('set-abacus-model').value,
     ttsEngine: $('set-tts-engine').value,
+    sttEngine: $('set-stt-engine').value,
     freeVoice: $('set-free-voice').value,
     piperVoice: $('set-piper-voice').value,
     speechRate: Number($('set-speech-rate').value) || 1.15,
@@ -2124,7 +2165,7 @@ setInterval(async () => {
 
 
 // ---------- Ekran görüntüsü / resim ekleme ----------
-const SCREEN_RE = /ekran(a|ı|ımı|ıma|da|daki)?\s*(bak|gör|ne var|incele|oku)|ekran görüntüsü/i;
+const SCREEN_RE = /ekran(a|ı|ımı|ıma|da|daki)?\s*(bak|gör|ne var|incele|oku)|ekran görüntüsü|ne?re?de(yim| ?ben)|hangi (site|sayfa|program|pencere)\S*\s*(dey|day|ac|aç)/i;
 const CAMERA_RE = /kamera\S*\s.*(bak|gör|aç|bağlan)|kamera\S*\s*(bak|gör|aç)|kameradan|kamerada|görüyor musun|ne görüyorsun|beni gör|bana bak|elimdeki|şuna bak|bunu gör|bakabilirsin/i;
 const CAMERA_OFF_RE = /kamera\S*\s*(kapat|kapa)/i;
 
@@ -2931,7 +2972,7 @@ $('ct-form').addEventListener('submit', async (e) => {
 
 // ---------- Canlı ekran: açıkken Jarvis ekranınızı görür ve analiz eder ----------
 let screenStream = null;
-const SCREEN_WORDS = /(ekran|burada|burda|şura|bura|(^|\s)(bu|şu)(\s|$)|bunu|şunu|bunda|şunda|bundaki|oku|analiz|incele|açıkla|özetle|çevir|hata|kod|ne yazıyor|ne görüyorsun|nereye|hangi(si)?|ne yapmalı|nasıl yap)/i;
+const SCREEN_WORDS = /(ekran|nerdeyim|neredeyim|hangi (site|sayfa|program|uygulama|pencere)|sitede|sayfada|bu site|bu sayfa|burada|burda|şura|bura|(^|\s)(bu|şu)(\s|$)|bunu|şunu|bunda|şunda|bundaki|oku|analiz|incele|açıkla|özetle|çevir|hata|kod|ne yazıyor|ne görüyorsun|nereye|hangi(si)?|ne yapmalı|nasıl yap)/i;
 const NO_SCREEN = /(sesi\s*(aç|kıs|yükselt|azalt)|sessize al|müziği|şarkıyı|zamanlayıcı|alarm|hava durumu|hava nasıl|dolar|euro|altın|kurlar|haberler|hatırla|unut|takip et|iyi geceler)/i;
 // Komut gibi isteklerde ("sesi aç", "WhatsApp'ı aç") ekran gönderilmez: gereksiz yere komut onayı çıkmasın
 function wantsScreen(text) {

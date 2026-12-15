@@ -381,6 +381,20 @@
       </section>
 
       <section>
+        <h3>Konuşma tanıma <span class="sub2">(sizi duyma: sınırsız yerel seçenek)</span></h3>
+        <label class="field">Tanıma motoru
+          <select id="set-stt-engine">
+            <option value="auto">Otomatik: ekran kartı varsa bilgisayarda (sınırsız), yoksa Groq; sınır dolunca bilgisayar</option>
+            <option value="local">Hep bilgisayarda (sınırsız, internetsiz)</option>
+            <option value="cloud">Hep internetten (Groq / Gemini / ElevenLabs)</option>
+          </select>
+        </label>
+        <p id="lstt-status" class="test-line"></p>
+        <button id="lstt-install" type="button" class="wide">Bilgisayara sınırsız konuşma tanıma kur (bir kez)</button>
+        <div id="lstt-bar" class="local-bar" hidden><div id="lstt-bar-fill"></div></div>
+      </section>
+
+      <section>
         <h3>Jarvis'in sesi <span class="sub2">(ücretsiz, anahtar gerekmez)</span></h3>
         <label class="field">Ses motoru
           <select id="set-tts-engine">

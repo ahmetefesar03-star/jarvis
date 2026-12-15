@@ -38,6 +38,7 @@ export class AudioEngine {
       this.tap = new AudioWorkletNode(this.ctx, 'pcm-tap', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
       this.tap.port.onmessage = (e) => {
         const d = e.data;
+        if (!this.ring) return; // mikrofon kapanırken yolda kalan parça
         const size = this.ring.length;
         for (let i = 0; i < d.length; i++) this.ring[(this.ringPos + i) % size] = d[i];
         this.ringPos += d.length;

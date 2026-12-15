@@ -25,6 +25,7 @@ class ClapDetector extends AudioWorkletProcessor {
   constructor() {
     super();
     this.floor = 0.002;            // arka plan RMS (yavaş EMA)
+    this.peakFloor = 0.005;        // arka planın tipik tepe seviyesi (müzik/konuşma varken eşik makul kalsın)
     this.hist = new Float32Array(HISTORY);
     this.histIdx = 0;
     this.prevSample = 0;
@@ -50,11 +51,13 @@ class ClapDetector extends AudioWorkletProcessor {
   setSensitivity(v) {
     const s = (Math.min(10, Math.max(1, v || 5)) - 1) / 9;
     this.ratio = 30 * Math.pow(5 / 30, s);         // tepe / taban oranı: 30 → 5
+    this.peakRatio = 6 * Math.pow(2.5 / 6, s);     // alkış tepesi / arka plan tepesi: 6 → 2,5
     this.minPeak = 0.2 * Math.pow(0.006 / 0.2, s);  // mutlak alt sınır: 0.2 → 0.006 (uzaktaki alkış da duyulsun)
   }
 
   threshold() {
-    return Math.max(this.minPeak, this.floor * this.ratio);
+    // Sürekli ses (müzik) RMS tabanını yükseltir; tepe tabanına göre sınır, eşiğin aşırı yükselmesini önler
+    return Math.max(this.minPeak, Math.min(this.floor * this.ratio, this.peakFloor * this.peakRatio));
   }
 
   process(inputs) {
@@ -100,6 +103,9 @@ class ClapDetector extends AudioWorkletProcessor {
       const alpha = rms > this.floor ? 0.002 : 0.02;
       this.floor += (rms - this.floor) * alpha;
       if (this.floor < 1e-4) this.floor = 1e-4;
+      const pa = peak > this.peakFloor ? 0.004 : 0.01;
+      this.peakFloor += (peak - this.peakFloor) * pa;
+      if (this.peakFloor < 3e-4) this.peakFloor = 3e-4;
     }
 
     this.hist[this.histIdx] = rms;
