@@ -571,3 +571,32 @@ body.cam-big-on .col-left { transform: none; z-index: 80; overflow: visible; }
 .mem-add { display: flex; gap: 6px; margin: 6px 0; }
 .mem-add input { flex: 1; min-width: 0; }
 .sys-status { white-space: pre-wrap; font-size: 12px; line-height: 1.5; max-height: 240px; overflow-y: auto; margin: 6px 0; opacity: 0.85; }
+
+/* Canlı ekran kartı */
+.scr-card video { transform: none; object-fit: contain; background: #000; }
+.scr-card { position: relative; }
+.scr-card.cam-big { position: fixed; left: 50%; top: 50%; width: min(90vw, 1400px); max-width: none; transform: translate(-50%, -50%); z-index: 80; margin: 0; box-shadow: 0 0 40px rgba(95, 208, 228, 0.35); border-color: rgba(95, 208, 228, 0.7); }
+
+/* Altyazıyı kopyala */
+.cap-tools { display: flex; gap: 8px; justify-content: center; margin-top: 4px; }
+.cap-copy { background: none; border: 1px solid var(--line); color: var(--muted); font: 0.62rem var(--mono); letter-spacing: 0.15em; padding: 3px 8px; border-radius: 4px; cursor: pointer; opacity: 0.55; }
+.cap-copy:hover, .cap-copy:focus-visible { opacity: 1; color: var(--fg); border-color: var(--accent); outline: none; }
+.caption-you, .caption-bot, .hist-list { user-select: text; -webkit-user-select: text; }
+.caption-you:not(:empty), .caption-bot:not(:empty), .cap-tools button { pointer-events: auto; cursor: text; }
+.cap-tools button { cursor: pointer; }
+
+/* Geçmiş penceresi */
+.hist-bar { display: flex; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+.hist-bar input { flex: 1; min-width: 160px; }
+.hist-list { list-style: none; margin: 0; padding: 0; max-height: 62vh; overflow-y: auto; }
+.hist-list li { border-bottom: 1px solid var(--line); padding: 10px 2px; }
+.hist-list .hist-time { font: 0.62rem var(--mono); color: var(--muted); letter-spacing: 0.12em; }
+.hist-list .hist-row { display: flex; gap: 8px; align-items: flex-start; margin-top: 4px; }
+.hist-list .hist-who { flex: none; width: 52px; font: 0.66rem var(--mono); letter-spacing: 0.12em; color: var(--accent); padding-top: 2px; }
+.hist-list .hist-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; line-height: 1.45; color: #d6e3e7; }
+.hist-list .hist-row.bot .hist-text { color: var(--muted); }
+.hist-list .hist-btns { flex: none; display: flex; gap: 4px; }
+.hist-list .hist-btns button { background: none; border: 1px solid var(--line); color: var(--muted); font: 0.6rem var(--mono); padding: 2px 6px; border-radius: 4px; cursor: pointer; }
+.hist-list .hist-btns button:hover { color: var(--fg); border-color: var(--accent); }
+.hist-list .hist-empty { color: var(--muted); font-size: 0.85rem; padding: 14px 2px; }
+@media (max-width: 600px) { .hist-list .hist-row { flex-wrap: wrap; } .hist-list .hist-who { width: auto; } }

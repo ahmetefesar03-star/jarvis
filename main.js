@@ -48,10 +48,12 @@ if (!app.requestSingleInstanceLock()) {
 
     // Mikrofon izni yalnızca Jarvis'in kendi sayfasına verilir.
     const ses = session.defaultSession;
+    // Yalnızca Jarvis'in kendi sayfası: mikrofon/kamera/ekran ve panoya kopyalama (geçmişteki "Kopyala" düğmeleri)
+    const ALLOWED = new Set(['media', 'clipboard-sanitized-write', 'clipboard-read']);
     ses.setPermissionRequestHandler((wc, permission, callback, details) => {
-      callback(permission === 'media' && String(details.requestingUrl || '').startsWith(origin));
+      callback(ALLOWED.has(permission) && String(details.requestingUrl || '').startsWith(origin));
     });
-    ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => permission === 'media' && requestingOrigin === origin);
+    ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => ALLOWED.has(permission) && requestingOrigin === origin);
     // "Ekrana bak": Jarvis'in sayfası ekran görüntüsü isteyince birincil ekranı verir (yalnızca görüntü, ses yok).
     ses.setDisplayMediaRequestHandler((request, callback) => {
       if (!String(request.securityOrigin || (request.frame && request.frame.url) || '').startsWith(origin)) return callback({});
@@ -77,6 +79,19 @@ if (!app.requestSingleInstanceLock()) {
     win.webContents.setWindowOpenHandler(({ url }) => {
       if (/^https:\/\//.test(url)) shell.openExternal(url);
       return { action: 'deny' };
+    });
+    // Sağ tık menüsü: kes, kopyala, yapıştır, tümünü seç (menü çubuğu olmadığı için kendimiz ekliyoruz)
+    win.webContents.on('context-menu', (e, params) => {
+      const f = params.editFlags || {};
+      const items = [];
+      if (params.isEditable) {
+        items.push({ label: 'Geri al', role: 'undo', enabled: f.canUndo }, { type: 'separator' },
+          { label: 'Kes', role: 'cut', enabled: f.canCut }, { label: 'Kopyala', role: 'copy', enabled: f.canCopy },
+          { label: 'Yapıştır', role: 'paste', enabled: f.canPaste }, { type: 'separator' }, { label: 'Tümünü seç', role: 'selectAll' });
+      } else if (params.selectionText && params.selectionText.trim()) {
+        items.push({ label: 'Kopyala', role: 'copy' }, { label: 'Tümünü seç', role: 'selectAll' });
+      } else return;
+      Menu.buildFromTemplate(items).popup({ window: win });
     });
     win.webContents.on('will-navigate', (e, url) => {
       if (!url.startsWith(origin)) e.preventDefault();

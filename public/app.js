@@ -384,6 +384,8 @@ const QUICK = [
   { re: new RegExp(`^sistem\\p{L}*( (bilgi|panel)\\p{L}*)? ${GO}$`, 'u'), act: () => openSys(), say: 'Sistem bilgisini açtım efendim.' },
   { re: new RegExp(`^(takvim\\p{L}*|saat(i|leri)?|d[üu]nya saat\\p{L}*) ${GO}$`, 'u'), act: () => openClock(), say: 'Takvimi açtım efendim.' },
   { re: /^(kapat|kapa|paneli kapat|pencereyi kapat|hepsini kapat|panelleri kapat|geri d[öo]n)$/u, when: () => anyPanelOpen(), act: () => closePanels(), say: 'Kapattım efendim.' },
+  { re: /^(ekran\p{L}* (canlı |sürekli )?(izle|takip et|paylaş|göster|seyret)\p{L}*|ekran paylaşımı\p{L}* (aç|başlat)\p{L}*|canlı ekran\p{L}*( aç\p{L}*)?)$/u, act: () => { startScreen().then(() => {}, (err) => showNotice('Ekran paylaşılamadı: ' + errorMessage(err))); }, say: 'Ekranınızı izliyorum efendim. Ne sormak isterseniz sorun.' },
+  { re: /^(ekran\p{L}* (izlemeyi|paylaşmayı|takibi|paylaşımı) (bırak|durdur|kapat|kes)\p{L}*|ekran paylaşımı\p{L}* (kapat|durdur|bitir)\p{L}*|ekrana bakmayı bırak)$/u, act: () => stopScreen(), say: 'Ekranı izlemeyi bıraktım efendim.' },
   // Konuşmayı yönetme: "dur" → susar, "devam et" → kaldığı yerden sürdürür, "tekrar söyle" → son cevabı baştan okur
   { re: /^(dur|sus|durdur|yeter|kes|sessiz ol|tamam yeter|bekle|bir dakika|şşt|sus artık)$/u, act: () => {}, say: 'Peki efendim.', stop: true },
   { re: /^(devam|devam et|devam eder misin|devam edebilirsin|kaldığın yerden devam( et)?|sen devam et|anlatmaya devam et|devam et bakalım)$/u, when: () => remainingAnswer().length > 3, long: () => remainingAnswer() },
@@ -552,6 +554,12 @@ async function handleUserText(text, my) {
     let sendText = text;
     let autoImg = false;
     let camShot = false;
+    if (!images.length && screenStream && wantsScreen(text) && !(liveStream && CAMERA_RE.test(text))) {
+      // Canlı ekran paylaşımı açık: soru komut değilse ekranın şu anki hali de gider (Jarvis görüp analiz eder)
+      const shot = await screenFrame().catch(() => null);
+      if (my !== session) return;
+      if (shot) { images = [shot]; sendText = text + '\n(Ekran canlı paylaşılıyor: ekteki görüntü kullanıcının şu anki ekranı.)'; setActivity('🖥 Ekranınıza bakıyor…'); }
+    }
     if (!images.length && liveStream) { // canlı kamera açıkken her mesajda güncel kare gider
       const shot = await liveFrame().catch(() => null);
       if (shot) { images = [shot]; autoImg = true; sendText = text + '\n(Canlı kamera açık: ekteki görüntü şu anki kamera karesi.)'; }
@@ -562,7 +570,7 @@ async function handleUserText(text, my) {
       if (shot) { images = [shot]; camShot = true; sendText = text + '\n(Ekteki görüntü kullanıcının kamerasından şimdi alındı.)'; }
     } else if (!images.length && SCREEN_RE.test(text)) {
       setActivity('📷 Ekran görüntüsü alınıyor…');
-      const shot = await captureScreen().catch(() => null);
+      const shot = await (screenStream ? screenFrame() : captureScreen()).catch(() => null);
       if (my !== session) return;
       if (shot) images = [shot];
     }
@@ -617,8 +625,8 @@ const anyModalOpen = () => Boolean(document.querySelector('.modal:not([hidden])'
 $('orb').addEventListener('click', () => { if (overlay.hidden && confirmBox.hidden && !anyModalOpen()) onTalkKey(); });
 
 document.addEventListener('keydown', (e) => {
-  if (['map-modal', 'wx-modal', 'fx-modal', 'sys-modal', 'clock-modal', 'contacts-modal'].some((id) => !$(id).hidden)) {
-    if (e.key === 'Escape') { closeMap(); closeWeather(); closeFx(); closeSys(); closeClock(); closeContacts(); }
+  if (['map-modal', 'wx-modal', 'fx-modal', 'sys-modal', 'clock-modal', 'contacts-modal', 'history-modal'].some((id) => !$(id).hidden)) {
+    if (e.key === 'Escape') { closeMap(); closeWeather(); closeFx(); closeSys(); closeClock(); closeContacts(); closeHistory(); }
     return;
   }
   if (!settingsBox.hidden) {
@@ -631,6 +639,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.target === askText) {
     if (e.key === 'Escape') askText.blur();
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); recallTyped(e.key === 'ArrowUp' ? 1 : -1); }
     return;
   }
   if (!overlay.hidden) return;
@@ -646,6 +655,7 @@ askForm.addEventListener('submit', (e) => {
   const text = askText.value.trim();
   if (!text) return;
   askText.value = '';
+  rememberTyped(text);
   cancelAll();
   handleUserText(text, session);
 });
@@ -2896,3 +2906,162 @@ $('ct-form').addEventListener('submit', async (e) => {
     ctMsg(err.message || 'Eklenemedi.');
   }
 });
+
+
+// ---------- Canlı ekran: açıkken Jarvis ekranınızı görür ve analiz eder ----------
+let screenStream = null;
+const SCREEN_WORDS = /(ekran|burada|burda|şura|bura|(^|\s)(bu|şu)(\s|$)|bunu|şunu|bunda|şunda|bundaki|oku|analiz|incele|açıkla|özetle|çevir|hata|kod|ne yazıyor|ne görüyorsun|nereye|hangi(si)?|ne yapmalı|nasıl yap)/i;
+const NO_SCREEN = /(sesi\s*(aç|kıs|yükselt|azalt)|sessize al|müziği|şarkıyı|zamanlayıcı|alarm|hava durumu|hava nasıl|dolar|euro|altın|kurlar|haberler|hatırla|unut|takip et|iyi geceler)/i;
+// Komut gibi isteklerde ("sesi aç", "WhatsApp'ı aç") ekran gönderilmez: gereksiz yere komut onayı çıkmasın
+function wantsScreen(text) {
+  if (SCREEN_WORDS.test(text)) return true;
+  return !(NO_SCREEN.test(text) || (APP_OPEN_RE.test(text) && text.length < 45));
+}
+async function startScreen() {
+  if (screenStream) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) throw new Error('Ekran paylaşımı desteklenmiyor.');
+  screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: false });
+  const v = $('scr-live');
+  v.srcObject = screenStream;
+  v.hidden = false;
+  $('scr-off').hidden = true;
+  $('scr-state').hidden = false;
+  $('scr-zoom').hidden = false;
+  await v.play().catch(() => {});
+  screenStream.getVideoTracks()[0]?.addEventListener('ended', stopScreen);
+}
+function stopScreen() {
+  if (screenStream) screenStream.getTracks().forEach((t) => t.stop());
+  screenStream = null;
+  const v = $('scr-live');
+  v.srcObject = null;
+  v.hidden = true;
+  $('scr-off').hidden = false;
+  $('scr-state').hidden = true;
+  $('scr-zoom').hidden = true;
+  setScrBig(false);
+}
+async function screenFrame() {
+  const v = $('scr-live');
+  if (!v.videoWidth) await new Promise((r) => setTimeout(r, 600));
+  if (!v.videoWidth) throw new Error('Ekran görüntüsü alınamadı.');
+  return toJpeg(v, v.videoWidth, v.videoHeight, 1920); // yazılar okunabilsin diye yüksek çözünürlük
+}
+async function toggleScreen() {
+  if (screenStream) { stopScreen(); showNotice('🖥 Ekran paylaşımı kapatıldı.'); return; }
+  try {
+    await startScreen();
+    showNotice('🖥 Ekranınız canlı paylaşılıyor: "bu hata ne", "bunu özetle", "nereye tıklamalıyım" gibi sorularda Jarvis ekranınıza bakar. Durdurmak için karta tıklayın ya da "ekranı izlemeyi bırak" deyin.');
+  } catch (err) { showNotice('Ekran paylaşılamadı: ' + errorMessage(err)); }
+}
+function setScrBig(on) {
+  $('scr-card').classList.toggle('cam-big', on);
+  document.body.classList.toggle('cam-big-on', on || $('cam-card').classList.contains('cam-big'));
+  $('scr-zoom').textContent = on ? '✕' : '⛶';
+}
+$('scr-card').addEventListener('click', (e) => {
+  if (e.target.id === 'scr-zoom') { e.stopPropagation(); setScrBig(!$('scr-card').classList.contains('cam-big')); return; }
+  if ($('scr-card').classList.contains('cam-big')) { setScrBig(false); return; }
+  toggleScreen();
+});
+$('scr-card').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggleScreen(); } });
+
+// ---------- Kopyala ----------
+async function copyText(t, note = '📋 Kopyalandı.') {
+  const text = String(t || '').trim();
+  if (!text) return;
+  try { await navigator.clipboard.writeText(text); } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.append(ta); ta.select();
+    try { document.execCommand('copy'); } catch { /* yok say */ }
+    ta.remove();
+  }
+  showNotice(note);
+}
+const capText = (el) => el.textContent.replace(/^(Siz|Jarvis):\s*/, '');
+const syncCopyBtns = () => {
+  $('copy-you').hidden = !capText(youEl).trim() || /^(…|🎙️)/.test(capText(youEl));
+  $('copy-bot').hidden = !capText(botEl).trim();
+};
+new MutationObserver(syncCopyBtns).observe(youEl, { childList: true, characterData: true, subtree: true });
+new MutationObserver(syncCopyBtns).observe(botEl, { childList: true, characterData: true, subtree: true });
+$('copy-you').addEventListener('click', () => copyText(capText(youEl), '📋 Sorunuz kopyalandı.'));
+$('copy-bot').addEventListener('click', () => copyText(lastAnswer.text.trim() || capText(botEl), '📋 Cevap kopyalandı.'));
+
+// ---------- Geçmiş: yazdıklarınız ve cevaplar (kopyala / yaz kutusuna al / tekrar sor) ----------
+let histItems = [];
+let histTimer = 0;
+const fmtTime = (t) => new Date(t).toLocaleString('tr-TR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+async function loadHistory() {
+  const q = $('hist-q').value.trim();
+  try { histItems = (await (await fetch('/api/history?q=' + encodeURIComponent(q))).json()).items || []; } catch { histItems = []; }
+  renderHistory();
+}
+function histBtn(label, title, fn) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.textContent = label; b.title = title;
+  b.addEventListener('click', fn);
+  return b;
+}
+function histRow(cls, who, text, btns) {
+  const row = document.createElement('div'); row.className = 'hist-row ' + cls;
+  const w = document.createElement('span'); w.className = 'hist-who'; w.textContent = who;
+  const t = document.createElement('div'); t.className = 'hist-text'; t.textContent = text;
+  const bx = document.createElement('div'); bx.className = 'hist-btns'; bx.append(...btns);
+  row.append(w, t, bx);
+  return row;
+}
+function renderHistory() {
+  const ul = $('hist-list');
+  ul.textContent = '';
+  if (!histItems.length) {
+    const li = document.createElement('li'); li.className = 'hist-empty';
+    li.textContent = $('hist-q').value.trim() ? 'Aramanızla eşleşen bir şey yok.' : 'Henüz geçmiş yok. Jarvis\'le konuştukça burada birikir.';
+    ul.append(li); return;
+  }
+  for (const h of histItems) {
+    const li = document.createElement('li');
+    const time = document.createElement('div'); time.className = 'hist-time'; time.textContent = fmtTime(h.at);
+    li.append(time,
+      histRow('you', 'SİZ', h.u, [
+        histBtn('Kopyala', 'Soruyu kopyala', () => copyText(h.u)),
+        histBtn('Düzenle', 'Yazma kutusuna al, değiştirip gönderin', () => { closeHistory(); askText.value = h.u; askText.focus(); }),
+        histBtn('Tekrar sor', 'Bu soruyu yeniden sor', () => { closeHistory(); cancelAll(); handleUserText(h.u, session); }),
+      ]),
+      histRow('bot', 'JARVIS', h.b || '—', [
+        histBtn('Kopyala', 'Cevabı kopyala', () => copyText(h.b)),
+        histBtn('✕', 'Bu kaydı geçmişten sil', async () => { await fetch('/api/history/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: h.id }) }); loadHistory(); }),
+      ]));
+    ul.append(li);
+  }
+}
+function openHistory() { $('history-modal').hidden = false; loadHistory(); setTimeout(() => $('hist-q').focus(), 50); }
+function closeHistory() { $('history-modal').hidden = true; }
+$('history-btn').addEventListener('click', openHistory);
+$('history-close').addEventListener('click', closeHistory);
+$('history-modal').addEventListener('click', (e) => { if (e.target.id === 'history-modal') closeHistory(); });
+$('hist-q').addEventListener('input', () => { clearTimeout(histTimer); histTimer = setTimeout(loadHistory, 200); });
+$('hist-copy-all').addEventListener('click', () => copyText(histItems.slice().reverse().map((h) => `[${fmtTime(h.at)}]\nSiz: ${h.u}\nJarvis: ${h.b}`).join('\n\n'), '📋 Geçmiş kopyalandı.'));
+$('hist-clear').addEventListener('click', async () => {
+  if (!confirm('Geçmiş silinsin mi? (Jarvis\'in hafızasındaki bilgiler kalır)')) return;
+  await fetch('/api/history/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ all: true }) });
+  loadHistory();
+});
+
+// Yazma kutusunda ↑ / ↓: önceki sorularınız geri gelir (terminaldeki gibi)
+const typed = [];
+let typedIdx = -1;
+let typedDraft = '';
+fetch('/api/history').then((r) => r.json()).then((j) => {
+  for (const h of (j.items || []).slice(0, 50).reverse()) if (h.u && typed[typed.length - 1] !== h.u) typed.push(h.u);
+}).catch(() => {});
+function rememberTyped(t) { if (typed[typed.length - 1] !== t) typed.push(t); if (typed.length > 100) typed.shift(); typedIdx = -1; }
+function recallTyped(dir) {
+  if (!typed.length) return;
+  if (typedIdx === -1) { if (dir < 0) return; typedDraft = askText.value; typedIdx = typed.length; }
+  typedIdx = Math.max(0, Math.min(typed.length, typedIdx - dir));
+  askText.value = typedIdx >= typed.length ? typedDraft : typed[typedIdx];
+  if (typedIdx >= typed.length) typedIdx = -1;
+  requestAnimationFrame(() => askText.setSelectionRange(askText.value.length, askText.value.length));
+}

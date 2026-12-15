@@ -15,6 +15,10 @@ const CATS = ['kisisel', 'tercih', 'is', 'aile', 'saglik', 'diger'];
 const SECRET_RE = /(şifre|parola|password|pin kod|cvv|iban|kart numara|kimlik numara|tc kimlik)|\b\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}\b|\b[1-9]\d{10}\b|\bsk-[A-Za-z0-9_-]{10,}/i;
 
 let file = null;
+let histFile = null;
+let hist = []; // yazılanların tam geçmişi (geçmiş ekranı: kopyala / tekrar sor)
+const MAX_HIST = 400;
+let histTimer = null;
 let st = { bilgiler: [], ozet: '', son: [] };
 let saveTimer = null;
 let summarizer = null;
@@ -50,9 +54,27 @@ function save() { if (!saveTimer) { saveTimer = setTimeout(saveNow, 400); if (sa
 
 function start(dir, opts = {}) {
   file = dir ? path.join(dir, 'hafiza.json') : null;
+  histFile = dir ? path.join(dir, 'gecmis.json') : null;
   summarizer = opts.summarize || null;
   if (file) load();
+  hist = [];
+  if (histFile) { try { const j = JSON.parse(fs.readFileSync(histFile, 'utf8')); if (Array.isArray(j)) hist = j.filter((h) => h && typeof h.u === 'string').slice(-MAX_HIST); } catch { /* yok ya da bozuk */ } }
 }
+function saveHist() {
+  if (!histFile || histTimer) return;
+  histTimer = setTimeout(() => {
+    histTimer = null;
+    try { fs.writeFileSync(histFile + '.tmp', JSON.stringify(hist)); fs.renameSync(histFile + '.tmp', histFile); } catch (err) { console.error('Geçmiş kaydedilemedi:', err.message); }
+  }, 400);
+  if (histTimer.unref) histTimer.unref();
+}
+function history(q, limit = 200) {
+  const f = fold(q);
+  const list = f ? hist.filter((h) => fold(h.u + ' ' + h.b).includes(f)) : hist;
+  return list.slice(-limit).reverse();
+}
+function clearHistory() { hist = []; saveHist(); }
+function deleteHistory(id) { const n = hist.length; hist = hist.filter((h) => h.id !== id); saveHist(); return n !== hist.length; }
 
 // ---------- Araç: kaydet / listele / düzenle / sil ----------
 function tool(inp = {}) {
@@ -96,10 +118,18 @@ function tool(inp = {}) {
 // ---------- Konuşma geçmişi ----------
 const clip = (s, n) => { const t = String(s || '').replace(/\[\[[\s\S]*?\]\]/g, ' ').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
 
+// Sayfanın soruya eklediği iç notlar (ekran / kamera görüntüsü) geçmişe yazılmaz
+const NOTE_RE = /\s*\((Ekran canlı paylaşılıyor|Canlı kamera açık|Ekteki görüntü)[^\n]*\)\s*$/u;
 function addTurn(user, bot) {
+  user = String(user || '').replace(NOTE_RE, '').replace(NOTE_RE, '');
   const u = clip(String(user || '').replace(/^\[Şu an:[^\]]*\]\s*/, ''), 500);
   const b = clip(bot, 700);
   if (!u) return;
+  // Geçmiş ekranı için tam metin (sahne işaretleri temizlenir)
+  const full = (x, n) => String(x || '').replace(/\[\[[\s\S]*?\]\]/g, ' ').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, n);
+  hist.push({ id: crypto.randomBytes(4).toString('hex'), at: Date.now(), u: full(String(user || '').replace(/^\[Şu an:[^\]]*\]\s*/, ''), 4000), b: full(bot, 12000) });
+  if (hist.length > MAX_HIST) hist.splice(0, hist.length - MAX_HIST);
+  saveHist();
   st.son.push({ u, b, at: Date.now() });
   if (st.son.length > MAX_TURNS && !summarizing) {
     const old = st.son.splice(0, st.son.length - KEEP_TURNS);
@@ -157,4 +187,4 @@ function forgetHistory() { st.son = []; st.ozet = ''; saveNow(); }
 function stats() { return { bilgi: st.bilgiler.length, tur: st.son.length, ozet: st.ozet.length }; }
 function exportAll() { return JSON.parse(JSON.stringify(st)); }
 
-module.exports = { start, tool, addTurn, promptBlock, newChat, forgetHistory, stats, exportAll, saveNow, _summarize: summarize, SECRET_RE };
+module.exports = { start, tool, addTurn, promptBlock, newChat, forgetHistory, history, clearHistory, deleteHistory, stats, exportAll, saveNow, _summarize: summarize, SECRET_RE };
