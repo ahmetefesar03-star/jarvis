@@ -121,7 +121,9 @@ const clip = (s, n) => { const t = String(s || '').replace(/\[\[[\s\S]*?\]\]/g, 
 // Sayfanın soruya eklediği iç notlar (ekran / kamera görüntüsü) geçmişe yazılmaz
 const NOTE_RE = /\s*\((Ekran canlı paylaşılıyor|Canlı kamera açık|Ekteki görüntü)[^\n]*\)\s*$/u;
 function addTurn(user, bot) {
-  user = String(user || '').replace(NOTE_RE, '').replace(NOTE_RE, '');
+  // Sayfanın eklediği iç notlar (ekran/kamera/OCR/karşılaştırma) geçmişe yazılmaz: yalnızca kullanıcının sözü
+  user = String(user || '').split(/\n[([](?:Ekran canlı|Ekteki görüntü|Canlı kamera|Ekrandaki yazılar|Karşılaştırma|Ekran geçmişi|Kullanıcı bu soruda|Önündeki pencere)/u)[0];
+  user = user.replace(NOTE_RE, '').replace(NOTE_RE, '');
   const u = clip(String(user || '').replace(/^\[Şu an:[^\]]*\]\s*/, ''), 500);
   const b = clip(bot, 700);
   if (!u) return;

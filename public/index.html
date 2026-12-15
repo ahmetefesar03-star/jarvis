@@ -66,6 +66,8 @@
       <video id="scr-live" muted playsinline hidden></video>
       <button id="scr-zoom" type="button" class="cam-zoom" title="Büyüt / küçült" hidden>⛶</button>
       <div id="scr-off" class="cam-off">🖥 EKRANI CANLI PAYLAŞ</div>
+      <img id="scr-sent" class="scr-sent" alt="Jarvis'e gönderilen ekran görüntüsü" hidden>
+      <div id="scr-sent-lbl" class="scr-sent-lbl" hidden>📷 EKRAN ALINDI · ANALİZ EDİLİYOR</div>
     </section>
     <div class="lbl">EKRAN <span id="scr-state" class="live-dot" hidden>● CANLI · JARVIS İZLİYOR</span></div>
     <div id="apps-block" hidden>
@@ -546,7 +548,14 @@
         <div class="mic-meter"><div id="mic-meter-bar"></div><div id="mic-meter-th"></div></div>
         <p id="mic-test-line" class="test-line"></p>
         <label class="check"><input id="set-awake" type="checkbox" checked> Kendiliğinden uyku moduna geçmesin (sürekli dinler; uyutmak için çift alkış ya da ☾)</label>
-        <label class="check"><input id="set-screen-auto" type="checkbox" checked> Ekranımı arka planda izlesin (Jarvis açılınca hangi pencere/monitördeysem onu görür; "bu ne", "şu hatayı oku" gibi sorularda ekrana bakar)</label>
+        <label class="field">Ekran erişimi (sorduğunuzda ekrana bakması)
+          <select id="set-screen-access">
+            <option value="ask">Açık: ilk seferde izin sorsun, sonra sormasın</option>
+            <option value="always">Açık: her seferinde izin sorsun</option>
+            <option value="off">Kapalı: ekranıma hiç bakmasın</option>
+          </select>
+        </label>
+        <label class="check"><input id="set-screen-watch" type="checkbox"> Sürekli ekran farkındalığı (ekranı canlı izler; pencere/site değişimlerini yalnızca bilgisayarda takip eder; görüntü sadece siz sorunca gider)</label>
         <label class="check"><input id="set-earcon" type="checkbox" checked> Konuşmam bitince kısa bir "tık" sesi çal (duyulduğumu anlayayım)</label>
         <label class="check"><input id="set-wakeword" type="checkbox" checked> Uykudayken "Jarvis" deyince uyansın (ör. "Jarvis, haritayı aç")</label>
         <label class="check"><input id="set-barge" type="checkbox" checked> Jarvis konuşurken sözünü kesebileyim (konuşmaya başlayınca susup sizi dinler)</label>

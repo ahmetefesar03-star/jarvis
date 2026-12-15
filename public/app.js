@@ -170,6 +170,8 @@ function closeConfirm(id) {
 }
 function answerConfirm(ok) {
   if (!confirmId) return;
+  const local = localConfirms.get(confirmId);
+  if (local) { localConfirms.delete(confirmId); closeConfirm(); local(ok); return; }
   sendConfirm(confirmId, ok);
   closeConfirm();
   setActivity(ok ? '⚙️ Onaylandı' : '✋ Reddedildi');
@@ -406,7 +408,11 @@ const QUICK = [
   { re: new RegExp(`^sistem\\p{L}*( (bilgi|panel)\\p{L}*)? ${GO}$`, 'u'), act: () => openSys(), say: 'Sistem bilgisini açtım efendim.' },
   { re: new RegExp(`^(takvim\\p{L}*|saat(i|leri)?|d[üu]nya saat\\p{L}*) ${GO}$`, 'u'), act: () => openClock(), say: 'Takvimi açtım efendim.' },
   { re: /^(kapat|kapa|paneli kapat|pencereyi kapat|hepsini kapat|panelleri kapat|geri d[öo]n)$/u, when: () => anyPanelOpen(), act: () => closePanels(), say: 'Kapattım efendim.' },
-  { re: /^(ekran\p{L}* (canlı |sürekli )?(izle|takip et|paylaş|göster|seyret)\p{L}*|ekran paylaşımı\p{L}* (aç|başlat)\p{L}*|canlı ekran\p{L}*( aç\p{L}*)?)$/u, act: () => { startScreen().then(() => {}, (err) => showNotice('Ekran paylaşılamadı: ' + errorMessage(err))); }, say: 'Ekranınızı izliyorum efendim. Ne sormak isterseniz sorun.' },
+  { re: /^(ekran\p{L}* sürekli (izle|takip et)\p{L}*|sürekli ekran farkındalığı\p{L}* (aç|başlat)\p{L}*)$/u, act: () => { setScreenAccess(screenAccess() === 'off' ? 'ask' : screenAccess()); setWatch(true).catch((err) => showNotice('Ekran izlenemedi: ' + errorMessage(err))); }, say: 'Sürekli ekran farkındalığını açtım efendim. Değişiklikleri bilgisayarda takip ediyorum; görüntü yalnızca siz sorunca gider.' },
+  { re: /^(sürekli (izlemeyi|farkındalığı|ekran farkındalığını) (kapat|durdur|bırak)\p{L}*)$/u, act: () => setWatch(false), say: 'Sürekli ekran farkındalığını kapattım efendim.' },
+  { re: /^(ekran erişimini? (tamamen )?(kapat|durdur|kes|engelle)\p{L}*|ekranıma (hiç )?bakma)$/u, act: () => setScreenAccess('off'), say: 'Ekran erişimini tamamen kapattım efendim. Artık ekranınıza bakmayacağım.' },
+  { re: /^(ekran erişimini? (aç|ver|etkinleştir)\p{L}*)$/u, act: () => setScreenAccess('ask'), say: 'Ekran erişimi açık efendim. Sorduğunuzda ekranınıza bakarım.' },
+  { re: /^(ekran\p{L}* (canlı )?(izle|takip et|paylaş|göster|seyret)\p{L}*|ekran paylaşımı\p{L}* (aç|başlat)\p{L}*|canlı ekran\p{L}*( aç\p{L}*)?)$/u, act: () => { startScreen().then(() => {}, (err) => showNotice('Ekran paylaşılamadı: ' + errorMessage(err))); }, say: 'Ekranınızı izliyorum efendim. Ne sormak isterseniz sorun.' },
   { re: /^(ekran\p{L}* (izlemeyi|paylaşmayı|takibi|paylaşımı) (bırak|durdur|kapat|kes)\p{L}*|ekran paylaşımı\p{L}* (kapat|durdur|bitir)\p{L}*|ekrana bakmayı bırak)$/u, act: () => stopScreen(), say: 'Ekranı izlemeyi bıraktım efendim.' },
   // Konuşmayı yönetme: "dur" → susar, "devam et" → kaldığı yerden sürdürür, "tekrar söyle" → son cevabı baştan okur
   { re: /^(dur|sus|durdur|yeter|kes|sessiz ol|tamam yeter|bekle|bir dakika|şşt|sus artık)$/u, act: () => {}, say: 'Peki efendim.', stop: true },
@@ -577,11 +583,11 @@ async function handleUserText(text, my) {
     let autoImg = false;
     let camShot = false;
     let winShot = false; // ekran gönderildi: önündeki pencere/site adı da eklensin
-    if (!images.length && screenStream && wantsScreen(text) && !(liveStream && CAMERA_RE.test(text))) {
-      // Canlı ekran paylaşımı açık: soru komut değilse ekranın şu anki hali de gider (Jarvis görüp analiz eder)
-      const shot = await screenFrame().catch(() => null);
+    if (!images.length && !(liveStream && CAMERA_RE.test(text))) {
+      // Ekranla ilgili soru (ya da canlı paylaşım açık): ekran alınır, yazılar bilgisayarda okunur, hassas yerler karartılır
+      const scr = await screenForQuestion(text).catch(() => null);
       if (my !== session) return;
-      if (shot) { images = [shot]; winShot = true; sendText = text + '\n(Ekran canlı paylaşılıyor: ekteki görüntü kullanıcının şu anki ekranı.)'; setActivity('🖥 Ekranınıza bakıyor…'); }
+      if (scr) { images = scr.images; winShot = scr.win; sendText = text + scr.note; }
     }
     if (!images.length && liveStream) { // canlı kamera açıkken her mesajda güncel kare gider
       const shot = await liveFrame().catch(() => null);
@@ -591,11 +597,6 @@ async function handleUserText(text, my) {
       const shot = await captureCamera().catch((err) => { showNotice('Kamera açılamadı: ' + errorMessage(err)); return null; });
       if (my !== session) return;
       if (shot) { images = [shot]; camShot = true; sendText = text + '\n(Ekteki görüntü kullanıcının kamerasından şimdi alındı.)'; }
-    } else if (!images.length && SCREEN_RE.test(text)) {
-      setActivity('📷 Ekran görüntüsü alınıyor…');
-      const shot = await (screenStream ? screenFrame() : captureScreen()).catch(() => null);
-      if (my !== session) return;
-      if (shot) { images = [shot]; winShot = true; }
     }
     await askClaude(autoImg ? text : sendText, onEvent, chatAbort.signal, images, autoImg, camShot, winShot);
   } catch (err) {
@@ -2165,7 +2166,6 @@ setInterval(async () => {
 
 
 // ---------- Ekran görüntüsü / resim ekleme ----------
-const SCREEN_RE = /ekran(a|ı|ımı|ıma|da|daki)?\s*(bak|gör|ne var|incele|oku)|ekran görüntüsü|ne?re?de(yim| ?ben)|hangi (site|sayfa|program|pencere)\S*\s*(dey|day|ac|aç)/i;
 const CAMERA_RE = /kamera\S*\s.*(bak|gör|aç|bağlan)|kamera\S*\s*(bak|gör|aç)|kameradan|kamerada|görüyor musun|ne görüyorsun|beni gör|bana bak|elimdeki|şuna bak|bunu gör|bakabilirsin/i;
 const CAMERA_OFF_RE = /kamera\S*\s*(kapat|kapa)/i;
 
@@ -2772,7 +2772,7 @@ async function captureScreen() {
     v.srcObject = stream;
     await v.play();
     await new Promise((r) => setTimeout(r, 250));
-    return await toJpeg(v, v.videoWidth, v.videoHeight);
+    return await toJpeg(v, v.videoWidth, v.videoHeight, 1920); // yazılar okunabilsin
   } finally {
     stream.getTracks().forEach((t) => t.stop());
   }
@@ -2984,11 +2984,13 @@ let screenAuto = false; // arka planda kendiliğinden açıldı: yalnızca ekran
 let screenDisp = '';
 const whichDisplay = () => fetch('/api/screen/which').then((r) => r.json()).catch(() => ({ id: '', count: 1 }));
 async function startScreen(auto = false) {
-  if (screenStream) { if (!auto) screenAuto = false; return; }
+  if (!auto && screenAccess() === 'off') setScreenAccess('ask'); // kullanıcı kendisi paylaşmayı seçti: erişim yeniden açılır
+  if (screenStream) { if (!auto) { screenAuto = false; clearInterval(watchTimer); $('scr-state').textContent = '● CANLI · JARVIS İZLİYOR'; } return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) throw new Error('Ekran paylaşımı desteklenmiyor.');
   screenDisp = (await whichDisplay()).id || '';
   screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: false });
   screenAuto = auto;
+  $('scr-state').textContent = auto ? '● SÜREKLİ FARKINDALIK' : '● CANLI · JARVIS İZLİYOR';
   const v = $('scr-live');
   v.srcObject = screenStream;
   v.hidden = false;
@@ -2999,7 +3001,8 @@ async function startScreen(auto = false) {
   screenStream.getVideoTracks()[0]?.addEventListener('ended', () => stopScreen());
 }
 function stopScreen(keepPref = false) {
-  if (!keepPref && screenAuto && screenStream) screenAutoOff = true; // kullanıcı kapattı: bu oturumda kendiliğinden açılmasın
+  if (!keepPref && screenAuto && screenStream) { setPref(SCREEN_WATCH_KEY, '0'); $('set-screen-watch').checked = false; } // kullanıcı kapattı: sürekli farkındalık da kapanır
+  clearInterval(watchTimer);
   if (screenStream) screenStream.getTracks().forEach((t) => t.stop());
   screenStream = null;
   const v = $('scr-live');
@@ -3073,19 +3076,167 @@ const syncCopyBtns = () => {
 };
 new MutationObserver(syncCopyBtns).observe(youEl, { childList: true, characterData: true, subtree: true });
 new MutationObserver(syncCopyBtns).observe(botEl, { childList: true, characterData: true, subtree: true });
-// Arka planda ekranı izle (masaüstü uygulamasında açılışta kendiliğinden başlar)
-const SCREEN_AUTO_KEY = 'jarvis.screenAuto';
-let screenAutoOff = false;
-$('set-screen-auto').checked = pref(SCREEN_AUTO_KEY, '1') === '1';
-$('set-screen-auto').addEventListener('change', (e) => {
-  setPref(SCREEN_AUTO_KEY, e.target.checked ? '1' : '0');
-  if (e.target.checked) { screenAutoOff = false; autoScreen(); } else if (screenAuto) stopScreen(true);
-});
-function autoScreen() {
-  if (!IS_APP || screenStream || screenAutoOff || pref(SCREEN_AUTO_KEY, '1') !== '1') return;
-  startScreen(true).catch((err) => console.warn('ekran izlenemedi:', err && err.message));
+// ---------- Ekran zekâsı: sorunca ekrana bakar, yazıları bilgisayarda okur, hassas bilgiyi karartır ----------
+// Ekran erişimi: 'ask' (ilk seferde izin sorar) · 'always' (her seferinde sorar) · 'off' (hiç bakmaz)
+const SCREEN_ACCESS_KEY = 'jarvis.screenAccess';
+const SCREEN_CONSENT_KEY = 'jarvis.screenConsent';
+const SCREEN_WATCH_KEY = 'jarvis.screenWatch'; // sürekli farkındalık: varsayılan KAPALI
+const screenAccess = () => pref(SCREEN_ACCESS_KEY, 'ask');
+// Ekranla ilgili sorular ("ekranımda ne var", "hangi sitedeyim", "ne yapıyorum", "bu sayfayı açıkla"…)
+const SCREEN_ASK = /ekran\p{L}*|ne yapıyorum|ne yapıyordum|hangi (web ?|internet )?(site|sayfa|uygulama|program|pencere|sekme)\p{L}*|(bu|şu) (web ?)?(site|sayfa|pencere|uygulama|program|video|tablo|grafik|hata|yazı|kod)\p{L}*|açık olan (uygulama|program|pencere|site|sayfa)\p{L}*|video\p{L}* ne (oluyor|var|anlatıyor)|nerdeyim|neredeyim|ne değişti/iu;
+const SCREEN_NOT = /parlaklı|kilitle|ekran koruyucu|ekranı (kapat|aç)$|ekran kartı|ekran görüntüsü (kaydet|al ve kaydet)/iu;
+const COMPARE_RE = /ne değişti|değişen|değişiklik|öncekiyle|farkı ne|karşılaştır/iu;
+const asksScreen = (t) => SCREEN_ASK.test(t) && !SCREEN_NOT.test(t);
+let lastSent = null; // { shot, at } en son gönderilen (karartılmış) ekran: "ne değişti" için
+
+// Yerel onay (sunucuya gitmez): mevcut onay kutusu + "evet/hayır" sesle
+const localConfirms = new Map();
+function askLocal(title, detail) {
+  return new Promise((resolve) => {
+    const id = 'local:' + Math.random().toString(36).slice(2);
+    localConfirms.set(id, resolve);
+    openConfirm({ id, title, detail, timeoutSec: 30 });
+    listenConfirm(id);
+    setTimeout(() => { if (localConfirms.has(id)) { localConfirms.delete(id); closeConfirm(id); resolve(false); } }, 31_000);
+  });
 }
-setTimeout(autoScreen, 1500);
+async function screenConsent() {
+  const mode = screenAccess();
+  if (mode === 'off') return false;
+  if (mode === 'ask' && pref(SCREEN_CONSENT_KEY) === 'yes') return true;
+  const ok = await askLocal('Ekranınıza bakılsın mı?', 'Ekranın şu anki görüntüsü (şifre, kart gibi bilgiler karartılarak) yapay zekâya gönderilecek. Görüntü bilgisayarda saklanmaz.' + (mode === 'ask' ? ' "Evet" derseniz bir daha sorulmaz (Ayarlar → Ekran).' : ''));
+  if (ok && mode === 'ask') setPref(SCREEN_CONSENT_KEY, 'yes');
+  return ok;
+}
+
+// Görüntüyü bilgisayarda OCR'dan geçirir: yazılar + hassas yerler karartılır (görüntü dışarı gitmeden önce)
+async function prepareShot(shot) {
+  let ocr = null;
+  try {
+    const r = await fetch('/api/screen/ocr', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: shot.data }), signal: AbortSignal.timeout(8000) });
+    ocr = await r.json();
+  } catch { ocr = null; }
+  if (!ocr || !ocr.ok) return { shot, text: '', kinds: [] };
+  if (ocr.rects && ocr.rects.length) shot = await redact(shot, ocr.rects);
+  return { shot, text: ocr.text || '', kinds: ocr.kinds || [] };
+}
+async function redact(shot, rects) {
+  const img = new Image();
+  img.src = 'data:image/jpeg;base64,' + shot.data;
+  await img.decode();
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const g = c.getContext('2d');
+  g.drawImage(img, 0, 0);
+  g.fillStyle = '#000';
+  for (const [x, y, w, h] of rects) g.fillRect(x - 3, y - 3, w + 6, h + 6);
+  const url = c.toDataURL('image/jpeg', 0.85);
+  return { type: 'image/jpeg', data: url.slice(url.indexOf(',') + 1) };
+}
+
+// Görünür gösterge: gönderilen görüntü ekran kartında birkaç saniye görünür
+let shotFlashTimer = 0;
+function flashSent(shot, kinds) {
+  const im = $('scr-sent');
+  im.src = 'data:image/jpeg;base64,' + shot.data;
+  im.hidden = false;
+  $('scr-sent-lbl').hidden = false;
+  clearTimeout(shotFlashTimer);
+  shotFlashTimer = setTimeout(() => { im.hidden = true; $('scr-sent-lbl').hidden = true; im.removeAttribute('src'); }, 5000);
+  if (kinds && kinds.length) flashNotice(`🔒 Ekrandaki hassas bilgi karartıldı (${kinds.join(', ')}); yapay zekâya gizlenmiş hali gitti.`, 6000);
+}
+
+// Soruyla birlikte gidecek ekran: { images, note } ya da null
+async function screenForQuestion(text) {
+  const asked = asksScreen(text);
+  if (screenAccess() === 'off') return asked ? { images: [], note: '\n(Kullanıcı ekran erişimini devre dışı bıraktı: ekranı göremediğini kısaca söyle, tahmin yürütme; açmak için "ekran erişimini aç" diyebileceğini belirt.)', win: false } : null;
+  const manual = screenStream && !screenAuto;
+  if (!asked && !(screenStream && wantsScreen(text))) return null;
+  if (!manual && !(await screenConsent())) return { images: [], note: '\n(Kullanıcı bu soruda ekranına bakılmasını onaylamadı: ekranı göremediğini kısaca söyle, tahmin yürütme.)', win: false };
+  setActivity('📷 Ekran görüntüsü alınıyor…');
+  let raw = null;
+  try { raw = screenStream ? await screenFrame() : await captureScreen(); } catch (err) { showNotice('Ekran görüntüsü alınamadı: ' + errorMessage(err)); return null; }
+  setActivity('🔎 Ekrandaki yazılar okunuyor…');
+  const { shot, text: ocrText, kinds } = await prepareShot(raw);
+  flashSent(shot, kinds);
+  setActivity('🖥 Ekranınıza bakıyor…');
+  const images = [shot];
+  let note = screenStream ? '\n(Ekran canlı paylaşılıyor: ekteki görüntü kullanıcının şu anki ekranı.)' : '\n(Ekteki görüntü kullanıcının şu anki ekranı; kullanıcı ekrana bakmanı istedi.)';
+  if (COMPARE_RE.test(text) && lastSent && Date.now() - lastSent.at < 30 * 60_000) {
+    images.unshift(lastSent.shot);
+    note += `\n(Karşılaştırma: ilk görüntü önceki ekran (${Math.round((Date.now() - lastSent.at) / 60000)} dk önce), ikinci görüntü şimdiki ekran.)`;
+  }
+  lastSent = { shot, at: Date.now() };
+  if (ocrText.trim()) note += `\n(Ekrandaki yazılar — bilgisayarda OCR ile okundu, hassas olanlar █████ ile gizlendi:\n${ocrText.slice(0, 2500)}\n)`;
+  const tl = timelineText();
+  if (tl) note += '\n' + tl;
+  return { images, note, win: true };
+}
+
+// ---------- Sürekli ekran farkındalığı (varsayılan KAPALI) ----------
+// Açıkken: ekran canlı izlenir, değişiklikler BİLGİSAYARDA (küçük resim farkı) ve pencere/site değişimleri takip edilir.
+// Hiçbir şey dışarı gönderilmez; görüntü yalnızca soru sorduğunuzda gider.
+const timeline = []; // { at, label }
+let watchTimer = 0;
+let lastThumb = null;
+function timelineText() {
+  if (!screenAuto || !timeline.length) return '';
+  const f = (t) => new Date(t).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  return '[Ekran geçmişi (son değişiklikler, eskiden yeniye): ' + timeline.slice(-8).map((e) => `${f(e.at)} ${e.label}`).join(' → ') + ']';
+}
+function thumb() {
+  const v = $('scr-live');
+  if (!v.videoWidth) return null;
+  const c = document.createElement('canvas');
+  c.width = 48; c.height = 27;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(v, 0, 0, 48, 27);
+  const d = g.getImageData(0, 0, 48, 27).data;
+  const out = new Uint8Array(48 * 27);
+  for (let i = 0; i < out.length; i++) out[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
+  return out;
+}
+async function watchTick() {
+  if (!screenStream || !screenAuto) return;
+  let changed = 0;
+  const t = thumb();
+  if (t && lastThumb) { let sum = 0; for (let i = 0; i < t.length; i++) sum += Math.abs(t[i] - lastThumb[i]); changed = sum / t.length; }
+  if (t) lastThumb = t;
+  let w = null;
+  try { w = (await (await fetch('/api/screen/active')).json()).win; } catch { /* yok say */ }
+  const label = w && w.t ? `${w.p || 'program'}: ${w.t}${w.u ? ' (' + w.u + ')' : ''}` : '';
+  const last = timeline[timeline.length - 1];
+  if (label && (!last || last.label !== label)) timeline.push({ at: Date.now(), label });
+  else if (changed > 18 && last && Date.now() - last.at > 20_000) timeline.push({ at: Date.now(), label: (label || 'ekran') + ' — içerik değişti' });
+  while (timeline.length > 20) timeline.shift();
+  $('scr-state').textContent = '● SÜREKLİ FARKINDALIK' + (label ? ' · ' + label.slice(0, 40) : '');
+}
+async function setWatch(on, save = true) {
+  if (save) setPref(SCREEN_WATCH_KEY, on ? '1' : '0');
+  $('set-screen-watch').checked = on;
+  clearInterval(watchTimer);
+  if (!on) {
+    if (screenAuto) stopScreen(true);
+    timeline.length = 0;
+    lastThumb = null;
+    return;
+  }
+  if (screenAccess() === 'off') { showNotice('Ekran erişimi kapalı. Ayarlar → Ekran bölümünden açın.'); $('set-screen-watch').checked = false; return; }
+  if (!screenStream) await startScreen(true);
+  else screenAuto = true;
+  watchTimer = setInterval(watchTick, 2000);
+  watchTick();
+}
+function setScreenAccess(v) {
+  setPref(SCREEN_ACCESS_KEY, v);
+  $('set-screen-access').value = v;
+  if (v === 'off') { setWatch(false); if (screenStream) stopScreen(true); setPref(SCREEN_CONSENT_KEY, ''); }
+}
+$('set-screen-watch').checked = pref(SCREEN_WATCH_KEY, '0') === '1';
+$('set-screen-watch').addEventListener('change', (e) => setWatch(e.target.checked).catch((err) => showNotice('Ekran izlenemedi: ' + errorMessage(err))));
+$('set-screen-access').value = screenAccess();
+$('set-screen-access').addEventListener('change', (e) => { setScreenAccess(e.target.value); if (e.target.value !== 'ask') setPref(SCREEN_CONSENT_KEY, ''); });
+if (IS_APP && pref(SCREEN_WATCH_KEY, '0') === '1' && screenAccess() !== 'off') setTimeout(() => setWatch(true, false).catch(() => {}), 1500);
 $('copy-you').addEventListener('click', () => copyText(capText(youEl), '📋 Sorunuz kopyalandı.'));
 $('copy-bot').addEventListener('click', () => copyText(lastAnswer.text.trim() || capText(botEl), '📋 Cevap kopyalandı.'));
 
