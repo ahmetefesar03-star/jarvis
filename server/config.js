@@ -12,6 +12,8 @@ const DEFAULTS = {
   effort: 'low',
   web: true,
   confirmAlways: false,
+  fullAccess: false,       // tam yetki: kullanıcının istediği her şey onaysız (internet/ekran içeriğinden gelen komutlar hariç)
+  videoInApp: true,        // YouTube videoları Jarvis'in içindeki kutuda oynar
   xiVoiceId: 'tILIOdKERNNbBHVEXk7I', // kullanıcının seçtiği ElevenLabs sesi
   xiVoiceName: 'Jarvis sesi',
   xiModel: 'eleven_flash_v2_5',

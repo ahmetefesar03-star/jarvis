@@ -143,6 +143,16 @@
 
   <div id="scene" class="scene" aria-live="polite"></div>
 
+  <section id="video-box" class="video-box" aria-label="Video" hidden>
+    <header class="video-head">
+      <span id="video-title" class="video-title">VİDEO</span>
+      <button id="video-ext" type="button" class="act" title="Ayrı pencerede aç">↗</button>
+      <button id="video-big" type="button" class="act" title="Büyüt / küçült">⛶</button>
+      <button id="video-close" type="button" class="act" title="Kapat">✕</button>
+    </header>
+    <div class="video-wrap"><iframe id="video-frame" title="Video" src="about:blank" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>
+  </section>
+
   <div id="update-banner" class="update-banner" role="status" hidden>
     <span id="update-text">Yeni sürüm hazır.</span>
     <button id="update-apply" type="button">Yeniden başlat ve güncelle</button>
@@ -468,6 +478,9 @@
         </label>
         <label class="check"><input id="set-web" type="checkbox"> İnternette arama</label>
         <label class="check"><input id="set-confirm" type="checkbox"> Her komutta onay iste</label>
+        <label class="check"><input id="set-full" type="checkbox"> Tam yetki: istediğim her şeyi onaysız yap (silme, kapatma dahil)</label>
+        <p class="help">Tam yetkide yalnızca internetten okunan içerik ya da ekran görüntüsünden sonra gelen komutlar sorulur (gizli talimatlara karşı).</p>
+        <label class="check"><input id="set-video-in" type="checkbox"> YouTube videolarını Jarvis'in içinde oynat</label>
         <label class="field">Alkış hassasiyeti: <output id="sens-val">5</output>
           <input id="sens" type="range" min="1" max="10" step="1" value="5">
         </label>

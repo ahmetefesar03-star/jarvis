@@ -90,8 +90,25 @@ if (!app.requestSingleInstanceLock()) {
     });
     // Dış bağlantılar (ör. ElevenLabs anahtar sayfası) varsayılan tarayıcıda açılır.
     win.webContents.setWindowOpenHandler(({ url }) => {
+      // Gömülemeyen YouTube videoları: Jarvis'e ait ayrı video penceresi (tarayıcı açılmaz)
+      if (/^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}#jarvis-video$/.test(url)) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            parent: win, width: 1100, height: 680, title: 'JARVIS · Video', backgroundColor: '#000000', autoHideMenuBar: true,
+            icon: path.join(__dirname, 'build', 'jarvis.ico'),
+            webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+          },
+        };
+      }
       if (/^https:\/\//.test(url)) shell.openExternal(url);
       return { action: 'deny' };
+    });
+    win.webContents.on('did-create-window', (child) => {
+      child.setMenuBarVisibility(false);
+      // Video penceresinden açılan başka bağlantılar varsayılan tarayıcıya gider
+      child.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+      child.webContents.on('will-navigate', (e, url) => { if (!/^https:\/\/(www\.|m\.)?youtube\.com\//.test(url)) { e.preventDefault(); if (/^https:\/\//.test(url)) shell.openExternal(url); } });
     });
     // Sağ tık menüsü: kes, kopyala, yapıştır, tümünü seç (menü çubuğu olmadığı için kendimiz ekliyoruz)
     win.webContents.on('context-menu', (e, params) => {

@@ -602,3 +602,15 @@ body.cam-big-on .col-left { transform: none; z-index: 80; overflow: visible; }
 .hist-list .hist-btns button:hover { color: var(--fg); border-color: var(--accent); }
 .hist-list .hist-empty { color: var(--muted); font-size: 0.85rem; padding: 14px 2px; }
 @media (max-width: 600px) { .hist-list .hist-row { flex-wrap: wrap; } .hist-list .hist-who { width: auto; } }
+
+/* ---------- Video kutusu ---------- */
+.video-box { position: fixed; z-index: 6; left: 50%; top: 46%; transform: translate(-50%, -50%); width: min(760px, calc(100vw - var(--col-w) - var(--col-r) - 120px)); min-width: 320px; background: rgba(5, 9, 12, 0.94); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.6); }
+.video-box[hidden] { display: none; }
+.video-box.big { left: 16px; right: 16px; top: 16px; bottom: 16px; width: auto; min-width: 0; transform: none; display: flex; flex-direction: column; z-index: 40; }
+.video-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--line); }
+.video-title { flex: 1; min-width: 0; font: 0.68rem var(--mono); letter-spacing: 0.12em; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.video-head .act { padding: 3px 9px; }
+.video-wrap { position: relative; aspect-ratio: 16 / 9; background: #000; }
+.video-box.big .video-wrap { flex: 1; aspect-ratio: auto; }
+.video-wrap iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+@media (max-width: 1099px) { .video-box { width: calc(100vw - 32px); } }

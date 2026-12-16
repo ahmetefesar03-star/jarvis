@@ -79,6 +79,7 @@ function setState(next) {
   if (next === 'uyku') setTimeout(startWakeLoop, 500); // uykudayken "Jarvis" diye seslenince uyanır
   statusEl.textContent = LABELS[next];
   document.body.dataset.state = next;
+  videoDuck(next === 'dinliyor' || next === 'konusuyor');
 }
 window.asistan = { get state() { return state; } }; // konsoldan inceleme için
 
@@ -414,6 +415,16 @@ const QUICK = [
   { re: /^(ekran erişimini? (aç|ver|etkinleştir)\p{L}*)$/u, act: () => setScreenAccess('ask'), say: 'Ekran erişimi açık efendim. Sorduğunuzda ekranınıza bakarım.' },
   { re: /^(ekran\p{L}* (canlı )?(izle|takip et|paylaş|göster|seyret)\p{L}*|ekran paylaşımı\p{L}* (aç|başlat)\p{L}*|canlı ekran\p{L}*( aç\p{L}*)?)$/u, act: () => { startScreen().then(() => {}, (err) => showNotice('Ekran paylaşılamadı: ' + errorMessage(err))); }, say: 'Ekranınızı izliyorum efendim. Ne sormak isterseniz sorun.' },
   { re: /^(ekran\p{L}* (izlemeyi|paylaşmayı|takibi|paylaşımı) (bırak|durdur|kapat|kes)\p{L}*|ekran paylaşımı\p{L}* (kapat|durdur|bitir)\p{L}*|ekrana bakmayı bırak)$/u, act: () => stopScreen(), say: 'Ekranı izlemeyi bıraktım efendim.' },
+  { re: /^(tam yetki\p{L}*|sınırsız erişim\p{L}*|onaysız mod\p{L}*) (aç|ver|etkinleştir)\p{L}*$/u, act: () => setFullAccess(true), say: '' },
+  { re: /^(tam yetki\p{L}*|sınırsız erişim\p{L}*|onaysız mod\p{L}*) (kapat|kaldır|geri al)\p{L}*$/u, act: () => setFullAccess(false), say: 'Tam yetkiyi kapattım efendim. Riskli işlerde yine onay soracağım.' },
+  // Video kutusu (yalnızca açıkken)
+  { re: /^(videoyu|oynatıcıyı|videoyu tamamen) (kapat|kapa|kaldır)\p{L}*$|^video\p{L}* kapat\p{L}*$/u, when: () => videoOpen(), act: () => closeVideo(), say: 'Videoyu kapattım efendim.' },
+  { re: /^(videoyu )?(dur|durdur|duraklat|dondur|beklet)$|^videoyu (durdur|duraklat|dondur)\p{L}*$|^(pause|pozla)$/u, when: () => videoOpen() && !video.paused, act: () => videoCmd('pauseVideo'), say: '' },
+  { re: /^(videoyu )?(oynat|başlat|devam ettir)$|^videoya devam( et)?$|^(devam|devam et)$/u, when: () => videoOpen() && video.paused, act: () => videoCmd('playVideo'), say: '' },
+  { re: /^(videoyu )?(tam ekran( yap)?|büyüt|genişlet)$|^tam ekran yap$/u, when: () => videoOpen(), act: () => videoBig(true), say: '' },
+  { re: /^(videoyu )?(küçült|tam ekrandan çık|normal boyut)$/u, when: () => videoOpen(), act: () => videoBig(false), say: '' },
+  { re: /^(videoyu )?(baştan (başlat|oynat|al)|başa sar)$/u, when: () => videoOpen(), act: () => { videoCmd('seekTo', [0, true]); videoCmd('playVideo'); }, say: '' },
+  { re: /^(videoyu )?tarayıcıda aç$/u, when: () => videoOpen(), act: () => videoInBrowser(), say: 'Tarayıcıda açtım efendim.' },
   // Konuşmayı yönetme: "dur" → susar, "devam et" → kaldığı yerden sürdürür, "tekrar söyle" → son cevabı baştan okur
   { re: /^(dur|sus|durdur|yeter|kes|sessiz ol|tamam yeter|bekle|bir dakika|şşt|sus artık)$/u, act: () => {}, say: 'Peki efendim.', stop: true },
   { re: /^(devam|devam et|devam eder misin|devam edebilirsin|kaldığın yerden devam( et)?|sen devam et|anlatmaya devam et|devam et bakalım)$/u, when: () => remainingAnswer().length > 3, long: () => remainingAnswer() },
@@ -444,8 +455,8 @@ async function speakLong(text, my) {
   listenTurn();
 }
 const PANEL_IDS = ['map-modal', 'wx-modal', 'fx-modal', 'sys-modal', 'clock-modal', 'contacts-modal'];
-const anyPanelOpen = () => PANEL_IDS.some((id) => $(id) && !$(id).hidden);
-function closePanels() { closeMap(); closeWeather(); closeFx(); closeSys(); closeClock(); closeContacts(); }
+const anyPanelOpen = () => PANEL_IDS.some((id) => $(id) && !$(id).hidden) || videoOpen();
+function closePanels() { closeVideo(); closeMap(); closeWeather(); closeFx(); closeSys(); closeClock(); closeContacts(); }
 function quickCommand(text) {
   const t = String(text).toLocaleLowerCase('tr-TR').replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim()
     .replace(/^((hey|hi|tamam|peki|şimdi|simdi) )?(jarvis|carvis|çarvis|jarvıs)( |$)/u, '').replace(/( (lütfen|lutfen|efendim|hemen|bakalım|bakalim))+$/u, '').trim();
@@ -463,9 +474,9 @@ async function handleUserText(text, my) {
     showNotice('');
     setYou(text);
     if (qc.long) { const body = qc.long(); speakLong(body, my); return; }
-    try { qc.act(); } catch (err) { console.error(err); }
-    setBot(qc.say);
-    speaker.announce(qc.say);
+    try { const r = qc.act(); if (r && typeof r.then === 'function') await r.catch((err) => console.error(err)); } catch (err) { console.error(err); }
+    if (my !== session) return;
+    if (qc.say) { setBot(qc.say); speaker.announce(qc.say); }
     if (stayAwake()) setTimeout(() => { if (my === session) listenTurn(); }, 1200);
     else setState('uyku');
     return;
@@ -557,6 +568,9 @@ async function handleUserText(text, my) {
       case 'timer':
         addTimer(ev.seconds, ev.label);
         break;
+      case 'video':
+        openVideo(ev);
+        break;
       case 'map':
         openMap({ lat: ev.lat, lon: ev.lon, ad: ev.ad, zoom: ev.zoom });
         break;
@@ -617,6 +631,7 @@ async function handleUserText(text, my) {
   revealFinish(shown); // ses bitti: yazının tamamı ekranda
   // Sohbet bitti: ekrandaki görsel (kart, liste, grafik…) kısa süre sonra kapanır
   if (visualTurn) clearSceneSoon(my);
+  if (videoOpen() && !video.paused) { setState('uyku'); return; } // video oynuyor: videonun sesini komut sanmasın, "Jarvis" deyince uyanır
   listenTurn(); // takip sorusu için dinle
 }
 
@@ -1272,6 +1287,8 @@ async function openSettings() {
     setWeb.checked = Boolean(st.web);
     setCity.value = st.homeCity || '';
     setConfirm.checked = Boolean(st.confirmAlways);
+    $('set-full').checked = Boolean(st.fullAccess);
+    $('set-video-in').checked = st.videoInApp !== false;
     setVoiceOptions([], st.xiVoiceId, st.xiVoiceName);
   } catch {
     settingsMessage('Ayarlar okunamadı.', 'err');
@@ -1311,6 +1328,8 @@ async function saveSettings() {
     xiModel: setXiModel.value,
     web: setWeb.checked,
     confirmAlways: setConfirm.checked,
+    fullAccess: $('set-full').checked,
+    videoInApp: $('set-video-in').checked,
     homeCity: setCity.value.trim() || undefined,
     xiVoiceId: setVoice.value,
     xiVoiceName: sel && setVoice.value ? sel.textContent.replace(/ \(hazır ses\)$/, '') : '',
@@ -1318,6 +1337,7 @@ async function saveSettings() {
   if (setClaudeKey.value.trim()) body.claudeKey = setClaudeKey.value.trim();
   if (setXiKey.value.trim()) body.xiKey = setXiKey.value.trim();
   await postJson('/api/settings', body);
+  fullAccess = body.fullAccess;
   if (body.speechRate) speaker.rate = body.speechRate;
   if (body.claudeKey) setClaudeKey.placeholder = `Kayıtlı (…${body.claudeKey.slice(-4)})`;
   if (body.xiKey) setXiKey.placeholder = `Kayıtlı (…${body.xiKey.slice(-4)})`;
@@ -2309,8 +2329,9 @@ $('cam-card').addEventListener('dblclick', () => { if (liveStream) setCamBig(tru
 $('cam-card').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleLive(); } });
 
 const AWAKE_KEY = 'jarvis.awake';
-function stayAwake() { return pref(AWAKE_KEY, '1') === '1'; }
-$('set-awake').checked = stayAwake();
+// Video oynarken Jarvis sürekli dinlemez (videonun sesini komut sanmasın): "Jarvis" deyince ya da alkışla uyanır.
+function stayAwake() { if (videoOpen() && video && !video.paused) return false; return pref(AWAKE_KEY, '1') === '1'; }
+$('set-awake').checked = pref(AWAKE_KEY, '1') === '1';
 $('set-awake').addEventListener('change', (e) => setPref(AWAKE_KEY, e.target.checked ? '1' : '0'));
 
 // ---------- Veri takibi uyarıları ("dolar 45'i geçerse haber ver") ----------
@@ -3104,6 +3125,7 @@ async function screenConsent() {
   const mode = screenAccess();
   if (mode === 'off') return false;
   if (mode === 'ask' && pref(SCREEN_CONSENT_KEY) === 'yes') return true;
+  if (fullAccess) return true; // Tam yetki: kullanıcı onayı peşinen verdi (görüntü yine karartılarak gider)
   const ok = await askLocal('Ekranınıza bakılsın mı?', 'Ekranın şu anki görüntüsü (şifre, kart gibi bilgiler karartılarak) yapay zekâya gönderilecek. Görüntü bilgisayarda saklanmaz.' + (mode === 'ask' ? ' "Evet" derseniz bir daha sorulmaz (Ayarlar → Ekran).' : ''));
   if (ok && mode === 'ask') setPref(SCREEN_CONSENT_KEY, 'yes');
   return ok;
@@ -3315,4 +3337,78 @@ function recallTyped(dir) {
   askText.value = typedIdx >= typed.length ? typedDraft : typed[typedIdx];
   if (typedIdx >= typed.length) typedIdx = -1;
   requestAnimationFrame(() => askText.setSelectionRange(askText.value.length, askText.value.length));
+}
+
+
+// ---------- Video kutusu: YouTube videoları Jarvis'in içinde oynar ----------
+// Gömülü oynatıcı (youtube-nocookie). Video sahibi gömmeyi kapattıysa Jarvis'e ait ayrı bir video penceresinde açılır.
+var video = { id: '', url: '', paused: false, ready: false, ducked: false, timer: 0, big: false }; // var: setState erken çağrılabilir
+function videoOpen() { const b = document.getElementById('video-box'); return Boolean(b && !b.hidden); }
+function videoPost(msg) {
+  const f = $('video-frame');
+  try { f.contentWindow && f.contentWindow.postMessage(JSON.stringify(msg), 'https://www.youtube-nocookie.com'); } catch { /* yok say */ }
+}
+function videoCmd(func, args = []) { videoPost({ event: 'command', func, args }); if (func === 'pauseVideo') video.paused = true; if (func === 'playVideo') video.paused = false; }
+function videoDuck(on) {
+  if (!video || !videoOpen() || video.ducked === on) return;
+  video.ducked = on; // Jarvis dinlerken/konuşurken videonun sesi kısılır (mikrofon video sesini duymasın)
+  videoCmd('setVolume', [on ? 15 : 100]);
+}
+function videoBig(on) { video.big = on; $('video-box').classList.toggle('big', on); }
+function videoInBrowser() {
+  if (!video.url) return;
+  window.open(video.url + '#jarvis-video', '_blank', 'noopener');
+}
+function openVideo({ id, start = 0, url }) {
+  if (!/^[\w-]{11}$/.test(String(id || ''))) return;
+  closeVideo();
+  Object.assign(video, { id, url: url || `https://www.youtube.com/watch?v=${id}`, paused: false, ready: false, ducked: false });
+  const f = $('video-frame');
+  f.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}${start ? '&start=' + start : ''}`;
+  $('video-box').hidden = false;
+  $('video-title').textContent = 'VİDEO';
+  // Oynatıcı hazır olunca mesaj göndermeye başlar; gelmezse (gömme kapalı vb.) Jarvis'in video penceresine geçilir.
+  const listen = () => videoPost({ event: 'listening', id: 1, channel: 'widget' });
+  f.onload = () => { listen(); setTimeout(listen, 600); setTimeout(listen, 1500); };
+  clearTimeout(video.timer);
+  video.timer = setTimeout(() => { if (videoOpen() && video.id === id && !video.ready) videoFallback('Oynatıcı yüklenemedi'); }, 12000);
+}
+function videoFallback(why) {
+  const url = video.url;
+  closeVideo();
+  showNotice(`${why}; video Jarvis'in video penceresinde açıldı.`);
+  window.open(url + '#jarvis-video', '_blank', 'noopener');
+}
+function closeVideo() {
+  clearTimeout(video.timer);
+  const f = $('video-frame');
+  if (f) { f.onload = null; f.src = 'about:blank'; }
+  if ($('video-box')) { $('video-box').hidden = true; videoBig(false); }
+  video.id = '';
+}
+window.addEventListener('message', (e) => {
+  if (e.origin !== 'https://www.youtube-nocookie.com' || !videoOpen() || e.source !== $('video-frame').contentWindow) return;
+  let m; try { m = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch { return; }
+  if (!m || typeof m !== 'object') return;
+  if (m.event === 'onReady' || m.event === 'initialDelivery' || m.event === 'infoDelivery') video.ready = true;
+  const info = m.info && typeof m.info === 'object' ? m.info : null;
+  if (info && typeof info.playerState === 'number') video.paused = info.playerState === 2;
+  if (info && info.videoData && info.videoData.title) $('video-title').textContent = String(info.videoData.title).slice(0, 90);
+  if (m.event === 'onError') videoFallback(Number(m.info) === 150 || Number(m.info) === 101 ? 'Bu videonun sahibi başka sitelerde oynatılmasını kapatmış' : 'Video oynatılamadı');
+  if (video.ducked && m.event === 'onReady') videoCmd('setVolume', [15]);
+});
+$('video-close').addEventListener('click', () => closeVideo());
+$('video-big').addEventListener('click', () => videoBig(!video.big));
+$('video-ext').addEventListener('click', () => videoInBrowser());
+
+// Tam yetki ayarı (ekran onayı da sorulmaz)
+var fullAccess = false;
+fetch('/api/settings').then((r) => r.json()).then((st) => { fullAccess = Boolean(st.fullAccess); }).catch(() => {});
+async function setFullAccess(on) {
+  if (on && !fullAccess) {
+    const ok = await askLocal('Tam yetki açılsın mı?', 'Jarvis istediğiniz her şeyi (silme, kapatma, ekran görüntüsü dahil) onay sormadan yapacak. İnternetten okunan içerik ya da ekran görüntüsünden sonra gelen komutlar yine sorulur. Ayarlar → Diğer bölümünden kapatabilirsiniz.');
+    if (!ok) return;
+  }
+  try { await postJson('/api/settings', { fullAccess: on }); fullAccess = on; } catch (err) { showNotice('Ayar kaydedilemedi: ' + errorMessage(err)); return; }
+  if (on) { setBot('Tam yetki açık efendim. Artık onay sormadan yapıyorum.'); speaker.announce('Tam yetki açık efendim. Artık onay sormadan yapıyorum.'); }
 }

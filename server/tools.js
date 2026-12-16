@@ -319,11 +319,14 @@ function toolDefinitions() {
     },
     {
       name: 'open_url',
-      description: 'Kullanıcının varsayılan tarayıcısında bir web sayfası açar. Kullanıcı bir siteyi açmanı istediğinde kullan (ör. YouTube, Gmail, bir arama sonucu).',
+      description: 'Bir web sayfası açar. YouTube video adresleri Jarvis\'in içindeki video kutusunda oynar; diğer siteler varsayılan tarayıcıda açılır. Kullanıcı bir siteyi ya da videoyu açmanı istediğinde kullan (ör. YouTube, Gmail, bir arama sonucu).',
       eager_input_streaming: true,
       input_schema: {
         type: 'object',
-        properties: { url: { type: 'string', description: 'http:// veya https:// ile başlayan tam adres' } },
+        properties: {
+          url: { type: 'string', description: 'http:// veya https:// ile başlayan tam adres' },
+          tarayici: { type: 'boolean', description: 'true: YouTube videosunu da tarayıcıda aç (yalnızca kullanıcı tarayıcıda açmanı açıkça isterse)' },
+        },
         required: ['url'],
         additionalProperties: false,
       },
@@ -613,6 +616,12 @@ async function runTool(name, input, ctx) {
       let u;
       try { u = new URL(String(inp.url || '')); } catch { return { error: 'Geçersiz adres.' }; }
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return { error: 'Yalnızca http/https adresleri açılabilir.' };
+      const vid = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i.test(u.hostname) ? web.videoId(u.href) : '';
+      if (vid && ctx.videoInApp !== false && inp.tarayici !== true) {
+        const t = Number(u.searchParams.get('t') || u.searchParams.get('start')) || 0;
+        ctx.emit({ t: 'video', id: vid, start: Math.max(0, Math.floor(t)), url: `https://www.youtube.com/watch?v=${vid}` });
+        return { result: `Video Jarvis'in içindeki oynatıcıda açıldı (https://www.youtube.com/watch?v=${vid}). Kullanıcı "durdur", "devam", "tam ekran", "videoyu kapat" diyebilir.` };
+      }
       ctx.emit({ t: 'status', v: `🌐 Açılıyor: ${u.hostname}` });
       openUrl(u.href);
       return { result: `${u.href} tarayıcıda açıldı.` };
