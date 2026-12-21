@@ -1,13 +1,14 @@
 {
   "name": "jarvis",
   "productName": "JARVIS",
-  "version": "2.31.0",
+  "version": "2.32.0",
   "description": "Türkçe sesli kişisel asistan",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win portable --x64"
+    "dist": "electron-builder --win portable --x64",
+    "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",
